@@ -1,0 +1,14 @@
+{
+  "repository_id": 42,
+  "github_run_id": 9001,
+  "attempt_number": 1,
+  "conclusion": "failure",
+  "jobs": [
+    {
+      "github_job_id": 1001,
+      "name": "test-python",
+      "conclusion": "failure",
+      "log": "Traceback (most recent call last):\n  File \"tests/test_api.py\", line 7, in test_api\nAssertionError: expected 200, got 500\nFAILED tests/test_api.py::test_api - AssertionError\n"
+    }
+  ]
+}
