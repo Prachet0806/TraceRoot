@@ -17,7 +17,7 @@ from typing import Any
 
 
 MAX_LOG_BYTES = 2_000_000
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 PARSER_VERSION = "python-pytest-1"
 REDACTION_VERSION = "patterns-1"
 
@@ -168,13 +168,24 @@ def _connect(db_path: str | Path) -> sqlite3.Connection:
             last_error TEXT,
             UNIQUE(repository_id, github_run_id, attempt_number)
         );
+        CREATE TABLE IF NOT EXISTS evidence_tombstone (
+            evidence_id TEXT PRIMARY KEY, reason TEXT NOT NULL, deleted_at INTEGER NOT NULL,
+            FOREIGN KEY (evidence_id) REFERENCES evidence_version(id)
+        );
+        CREATE TABLE IF NOT EXISTS snapshot_invalidation (
+            snapshot_id TEXT NOT NULL, evidence_id TEXT NOT NULL, reason TEXT NOT NULL,
+            invalidated_at INTEGER NOT NULL,
+            PRIMARY KEY (snapshot_id, evidence_id),
+            FOREIGN KEY (snapshot_id) REFERENCES analysis_snapshot(id),
+            FOREIGN KEY (evidence_id) REFERENCES evidence_version(id)
+        );
     """)
     version = conn.execute("SELECT version FROM schema_meta").fetchone()
     if version is None:
         conn.execute("INSERT INTO schema_meta(version) VALUES (?)", (SCHEMA_VERSION,))
         conn.commit()
-    elif version[0] == 1:
-        # v2 adds webhook/work tables only; existing prototype records remain valid.
+    elif version[0] in (1, 2):
+        # v2/v3 add tables only; existing prototype records remain valid.
         conn.execute("UPDATE schema_meta SET version=?", (SCHEMA_VERSION,))
         conn.commit()
     elif version[0] != SCHEMA_VERSION:
@@ -183,7 +194,8 @@ def _connect(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
-def ingest_fixture(db_path: str | Path, fixture: dict[str, Any]) -> dict[str, Any]:
+def ingest_fixture(db_path: str | Path, fixture: dict[str, Any], *,
+                   authenticated_source: bool = False) -> dict[str, Any]:
     """Ingest one completed attempt atomically; replay is idempotent.
 
     The fixture is an explicitly local test input, not authenticated GitHub data.
@@ -242,7 +254,8 @@ def ingest_fixture(db_path: str | Path, fixture: dict[str, Any]) -> dict[str, An
                                  (str(uuid.uuid4()), evidence_id, job_id, item["kind"],
                                   item["error_class"], item.get("test_name"), item["message"],
                                   item["line_start"], item["line_end"], item["fingerprint"]))
-            report = _build_report(conn, repository_id, run_id, attempt)
+            source_type = "GITHUB_API" if authenticated_source else "LOCAL_FIXTURE"
+            report = _build_report(conn, repository_id, run_id, attempt, source_type)
             manifest = report.pop("_input_manifest")
             existing_report = conn.execute("""SELECT snapshot_hash, report_json FROM diagnosis
                 WHERE repository_id=? AND github_run_id=? AND attempt_number=? AND revision=1""",
@@ -262,7 +275,8 @@ def ingest_fixture(db_path: str | Path, fixture: dict[str, Any]) -> dict[str, An
             return report
 
 
-def _build_report(conn: sqlite3.Connection, repository_id: int, run_id: int, attempt: int) -> dict[str, Any]:
+def _build_report(conn: sqlite3.Connection, repository_id: int, run_id: int,
+                  attempt: int, source_type: str) -> dict[str, Any]:
     rows = conn.execute("""SELECT j.github_job_id, j.name, j.conclusion,
         e.id AS evidence_id, e.content_hash, o.id AS observation_id, o.kind,
         o.error_class, o.test_name, o.message, o.line_start, o.line_end, o.fingerprint
@@ -271,6 +285,7 @@ def _build_report(conn: sqlite3.Connection, repository_id: int, run_id: int, att
         WHERE j.repository_id=? AND j.github_run_id=? AND j.attempt_number=?
         ORDER BY j.github_job_id, o.line_start, o.id""", (repository_id, run_id, attempt)).fetchall()
     manifest = {"parser_version": PARSER_VERSION, "redaction_version": REDACTION_VERSION,
+                "source_type": source_type,
                 "jobs": sorted({(row["github_job_id"], row["name"], row["conclusion"],
                                  row["evidence_id"], row["content_hash"]) for row in rows}),
                 "observations": sorted({(row["observation_id"], row["fingerprint"],
@@ -298,11 +313,14 @@ def _build_report(conn: sqlite3.Connection, repository_id: int, run_id: int, att
     return {"diagnosis_id": str(uuid.uuid4()), "repository_id": repository_id,
             "github_run_id": run_id, "attempt_number": attempt, "revision": 1,
             "snapshot_hash": snapshot_hash, "parser_version": PARSER_VERSION,
-            "redaction_version": REDACTION_VERSION, "disposition": "INCONCLUSIVE",
+            "redaction_version": REDACTION_VERSION, "source_type": source_type,
+            "disposition": "INCONCLUSIVE",
             "jobs": job_summaries, "groups": list(groups.values()),
             "_input_manifest": manifest,
-            "limitations": ["Fixture input is not authenticated GitHub data.",
-                            "No baseline or causal verification was performed."]}
+            "limitations": (["Fixture input is not authenticated GitHub data."]
+                            if source_type == "LOCAL_FIXTURE" else
+                            ["GitHub API collection does not verify the code actually checked out by a job."])
+            + ["No baseline or causal verification was performed."]}
 
 
 def get_report(db_path: str | Path, repository_id: int, run_id: int, attempt: int) -> dict[str, Any]:
@@ -312,7 +330,15 @@ def get_report(db_path: str | Path, repository_id: int, run_id: int, attempt: in
             (repository_id, run_id, attempt)).fetchone()
         if row is None:
             raise InputError("Report not found")
-        return json.loads(row[0])
+        report = json.loads(row[0])
+        invalidated = conn.execute("""SELECT evidence_id FROM snapshot_invalidation
+            WHERE snapshot_id=? ORDER BY evidence_id""", (report["analysis_snapshot_id"],)).fetchall()
+        if invalidated:
+            report["invalidated_evidence_ids"] = [item[0] for item in invalidated]
+            warning = "One or more cited evidence versions were deleted; affected claims need re-evaluation."
+            if warning not in report["limitations"]:
+                report["limitations"].append(warning)
+        return report
 
 
 def get_cited_lines(db_path: str | Path, evidence_id: str, content_hash: str,
@@ -320,12 +346,63 @@ def get_cited_lines(db_path: str | Path, evidence_id: str, content_hash: str,
     with closing(_connect(db_path)) as conn:
         row = conn.execute("SELECT canonical_redacted_text, content_hash FROM evidence_version WHERE id=?",
                            (evidence_id,)).fetchone()
+        deleted = conn.execute("SELECT 1 FROM evidence_tombstone WHERE evidence_id=?",
+                               (evidence_id,)).fetchone()
+        if deleted:
+            raise InputError("Evidence deleted")
         if row is None or row[1] != content_hash:
             raise InputError("Evidence version unavailable")
         lines = row[0].splitlines()
         if line_start < 1 or line_end < line_start or line_end > len(lines):
             raise InputError("Citation span invalid")
         return "\n".join(lines[line_start - 1:line_end])
+
+
+def delete_evidence(db_path: str | Path, evidence_id: str, reason: str = "RETENTION") -> int:
+    """Remove canonical content and append invalidation events; return affected snapshots."""
+    import time
+
+    if reason not in {"RETENTION", "PRIVACY_REQUEST", "SECRET_EXPOSURE"}:
+        raise InputError("Unsupported deletion reason")
+    with closing(_connect(db_path)) as conn:
+        with conn:
+            row = conn.execute("SELECT id FROM evidence_version WHERE id=?", (evidence_id,)).fetchone()
+            if row is None:
+                raise InputError("Evidence not found")
+            if conn.execute("SELECT 1 FROM evidence_tombstone WHERE evidence_id=?",
+                            (evidence_id,)).fetchone():
+                return 0
+            # Derived observation text may itself contain diagnostic content.
+            conn.execute("UPDATE observation SET message='[DELETED]', test_name=NULL WHERE evidence_id=?",
+                         (evidence_id,))
+            conn.execute("UPDATE evidence_version SET canonical_redacted_text='' WHERE id=?",
+                         (evidence_id,))
+            conn.execute("INSERT INTO evidence_tombstone VALUES (?,?,?)",
+                         (evidence_id, reason, int(time.time())))
+            affected = 0
+            for snapshot in conn.execute("SELECT id,manifest_json FROM analysis_snapshot"):
+                manifest = json.loads(snapshot["manifest_json"])
+                if any(job[3] == evidence_id for job in manifest.get("jobs", [])):
+                    conn.execute("INSERT OR IGNORE INTO snapshot_invalidation VALUES (?,?,?,?)",
+                                 (snapshot["id"], evidence_id, reason, int(time.time())))
+                    affected += 1
+                    for diagnosis in conn.execute("SELECT id,report_json FROM diagnosis WHERE snapshot_id=?",
+                                                  (snapshot["id"],)):
+                        report = json.loads(diagnosis["report_json"])
+                        for group in report.get("groups", []):
+                            for observation in group.get("observations", []):
+                                if observation.get("citation", {}).get("evidence_version_id") == evidence_id:
+                                    observation["message"] = "[DELETED]"
+                                    observation["test_name"] = None
+                        ids = set(report.get("invalidated_evidence_ids", []))
+                        ids.add(evidence_id)
+                        report["invalidated_evidence_ids"] = sorted(ids)
+                        warning = "One or more cited evidence versions were deleted; affected claims need re-evaluation."
+                        if warning not in report["limitations"]:
+                            report["limitations"].append(warning)
+                        conn.execute("UPDATE diagnosis SET report_json=? WHERE id=?",
+                                     (json.dumps(report, sort_keys=True), diagnosis["id"]))
+            return affected
 
 
 def markdown_report(report: dict[str, Any]) -> str:

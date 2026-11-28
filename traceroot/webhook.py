@@ -100,7 +100,7 @@ def work_once(db_path: str | Path, token: str,
         if (fixture["repository_id"], fixture["github_run_id"], fixture["attempt_number"]) != (
                 item["repository_id"], item["github_run_id"], item["attempt_number"]):
             raise GitHubError("Webhook and API execution identity mismatch")
-        report = ingest_fixture(db_path, fixture)
+        report = ingest_fixture(db_path, fixture, authenticated_source=True)
     except (GitHubError, OSError) as exc:
         status = "FAILED" if item["attempts"] + 1 >= MAX_ATTEMPTS else "PENDING"
         with closing(_connect(db_path)) as conn, conn:

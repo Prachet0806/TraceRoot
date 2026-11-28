@@ -1,0 +1,31 @@
+{
+  "mechanism": "TEST_ASSERTION",
+  "failing": {
+    "job_id": 2002,
+    "repository_id": 42,
+    "workflow_id": 7,
+    "event_type": "push",
+    "branch": "main",
+    "job_identity": "test-python",
+    "matrix_signature": "python=3.12",
+    "checkout_status": "INSTRUMENTED_CHECKOUT",
+    "checked_out_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "candidates": [
+    {
+      "job_id": 2001,
+      "repository_id": 42,
+      "workflow_id": 7,
+      "event_type": "push",
+      "branch": "main",
+      "job_identity": "test-python",
+      "matrix_signature": "python=3.12",
+      "conclusion": "success",
+      "checkout_status": "INSTRUMENTED_CHECKOUT",
+      "checked_out_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ancestry": {"status": "BEHIND", "behind_by": 1},
+      "observed_domains": ["source", "tests"],
+      "completed_at_epoch": 1700000000
+    }
+  ]
+}

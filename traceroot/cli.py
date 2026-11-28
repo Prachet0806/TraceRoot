@@ -9,10 +9,14 @@ import sys
 import time
 from pathlib import Path
 
-from .core import ConflictError, InputError, get_report, ingest_fixture, markdown_report
+from .core import (ConflictError, InputError, delete_evidence, get_report,
+                   ingest_fixture, markdown_report)
 from .github import GitHubClient, GitHubError
 from .webhook import accept_webhook, work_once
 from .server import serve_webhooks
+from .comparison import decide_baseline
+from .app_auth import (AppAuthenticationError, InstallationTokenProvider,
+                       configured_token)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -36,6 +40,12 @@ def main(argv: list[str] | None = None) -> int:
     server = commands.add_parser("serve-webhooks", help="Run a local webhook-only HTTP endpoint")
     server.add_argument("--host", default="127.0.0.1")
     server.add_argument("--port", type=int, default=8080)
+    baseline = commands.add_parser("compare-fixture", help="Evaluate a local baseline candidate fixture")
+    baseline.add_argument("path", type=Path)
+    deletion = commands.add_parser("delete-evidence", help="Delete local evidence and invalidate reports")
+    deletion.add_argument("evidence_id")
+    deletion.add_argument("--reason", choices=("RETENTION", "PRIVACY_REQUEST", "SECRET_EXPOSURE"),
+                          default="PRIVACY_REQUEST")
     report = commands.add_parser("report", help="Read a deterministic report")
     report.add_argument("repository_id", type=int)
     report.add_argument("github_run_id", type=int)
@@ -50,10 +60,10 @@ def main(argv: list[str] | None = None) -> int:
                               "snapshot_hash": result["snapshot_hash"],
                               "groups": len(result["groups"])}, sort_keys=True))
         elif args.command == "collect-github":
-            token = os.environ.get("TRACEROOT_GITHUB_TOKEN", "")
+            token = configured_token()
             fixture = GitHubClient(token).collect_attempt(
                 args.owner, args.repo, args.github_run_id, args.attempt_number)
-            result = ingest_fixture(args.db, fixture)
+            result = ingest_fixture(args.db, fixture, authenticated_source=True)
             print(json.dumps({"diagnosis_id": result["diagnosis_id"],
                               "repository_id": result["repository_id"],
                               "github_run_id": result["github_run_id"],
@@ -64,15 +74,13 @@ def main(argv: list[str] | None = None) -> int:
                                     os.environ.get("TRACEROOT_WEBHOOK_SECRET", ""))
             print(json.dumps(result, sort_keys=True))
         elif args.command == "work-once":
-            print(json.dumps(work_once(args.db, os.environ.get("TRACEROOT_GITHUB_TOKEN", "")),
+            print(json.dumps(work_once(args.db, configured_token()),
                              sort_keys=True))
         elif args.command == "work-loop":
-            token = os.environ.get("TRACEROOT_GITHUB_TOKEN", "")
-            if not token:
-                raise InputError("TRACEROOT_GITHUB_TOKEN is required")
+            provider = None if os.environ.get("TRACEROOT_GITHUB_TOKEN") else InstallationTokenProvider.from_environment()
             try:
                 while True:
-                    outcome = work_once(args.db, token)
+                    outcome = work_once(args.db, configured_token(provider))
                     if outcome["status"] != "IDLE":
                         print(json.dumps(outcome, sort_keys=True), flush=True)
                     time.sleep(5 if outcome["status"] == "IDLE" else 1)
@@ -83,13 +91,23 @@ def main(argv: list[str] | None = None) -> int:
                 raise InputError("Webhook server must bind to loopback behind a TLS proxy")
             serve_webhooks(args.db, os.environ.get("TRACEROOT_WEBHOOK_SECRET", ""),
                            args.host, args.port)
+        elif args.command == "compare-fixture":
+            payload = json.loads(args.path.read_text(encoding="utf-8"))
+            result = decide_baseline(payload["failing"], payload["candidates"],
+                                     payload.get("mechanism", "UNKNOWN_MECHANISM"))
+            print(json.dumps(result, indent=2, sort_keys=True))
+        elif args.command == "delete-evidence":
+            count = delete_evidence(args.db, args.evidence_id, args.reason)
+            print(json.dumps({"affected_snapshots": count, "evidence_id": args.evidence_id},
+                             sort_keys=True))
         else:
             result = get_report(args.db, args.repository_id, args.github_run_id, args.attempt_number)
             if args.format == "json":
                 print(json.dumps(result, indent=2, sort_keys=True))
             else:
                 print(markdown_report(result), end="")
-    except (OSError, json.JSONDecodeError, InputError, ConflictError, GitHubError) as exc:
+    except (OSError, json.JSONDecodeError, InputError, ConflictError, GitHubError,
+            AppAuthenticationError) as exc:
         print(f"traceroot: {exc}", file=sys.stderr)
         return 2
     return 0
