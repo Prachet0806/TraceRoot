@@ -27,6 +27,16 @@ class GitHubError(RuntimeError):
     pass
 
 
+class RateLimitError(GitHubError):
+    def __init__(self, message: str, retry_after: int = 60) -> None:
+        super().__init__(message)
+        self.retry_after = max(1, retry_after)
+
+
+class InstallationRevokedError(GitHubError):
+    pass
+
+
 @dataclass(frozen=True)
 class Response:
     status: int
@@ -80,6 +90,15 @@ class GitHubClient:
 
     def _json(self, path: str) -> dict:
         response = self._api(path)
+        headers = {k.lower(): v for k, v in response.headers.items()}
+        if response.status in (403, 429) and (
+            headers.get("x-ratelimit-remaining") == "0" or "retry-after" in headers
+        ):
+            retry_raw = headers.get("retry-after", "60")
+            retry_after = int(retry_raw) if retry_raw.isdecimal() else 60
+            raise RateLimitError(f"GitHub rate limited: HTTP {response.status}", retry_after)
+        if response.status == 401 or headers.get("x-github-installation-revoked") == "true":
+            raise InstallationRevokedError(f"GitHub installation unauthorized or revoked: HTTP {response.status}")
         if response.status != 200:
             raise GitHubError(f"GitHub API returned HTTP {response.status}")
         try:
@@ -89,6 +108,31 @@ class GitHubClient:
         if not isinstance(data, dict):
             raise GitHubError("GitHub returned an unexpected JSON shape")
         return data
+
+    def list_completed_runs(self, owner: str, repo: str, *, per_page: int = 30, page: int = 1) -> list[dict]:
+        if not _SLUG.fullmatch(owner) or not _SLUG.fullmatch(repo):
+            raise InputError("Invalid repository owner or name")
+        payload = self._json(f"/repos/{owner}/{repo}/actions/runs?status=completed&per_page={min(per_page, 100)}&page={page}")
+        runs = payload.get("workflow_runs")
+        if not isinstance(runs, list):
+            raise GitHubError("Invalid workflow_runs response")
+        return [r for r in runs if isinstance(r, dict)]
+
+    def compare_commits(self, owner: str, repo: str, base_sha: str, head_sha: str) -> dict:
+        if not _SLUG.fullmatch(owner) or not _SLUG.fullmatch(repo):
+            raise InputError("Invalid repository owner or name")
+        if not base_sha or not head_sha:
+            return {"status": "UNKNOWN", "behind_by": None}
+        try:
+            data = self._json(f"/repos/{owner}/{repo}/compare/{urllib.parse.quote(base_sha, safe='')}...{urllib.parse.quote(head_sha, safe='')}")
+        except GitHubError:
+            return {"status": "UNKNOWN", "behind_by": None}
+        status = data.get("status")
+        if status == "ahead" and isinstance(data.get("ahead_by"), int) and data["ahead_by"] > 0:
+            return {"status": "BEHIND", "behind_by": data["ahead_by"]}
+        if status in ("identical", "behind", "diverged"):
+            return {"status": status.upper(), "behind_by": data.get("behind_by")}
+        return {"status": "UNKNOWN", "behind_by": None}
 
     def collect_attempt(self, owner: str, repo: str, run_id: int, attempt: int) -> dict:
         if not _SLUG.fullmatch(owner) or not _SLUG.fullmatch(repo):
@@ -130,14 +174,36 @@ class GitHubClient:
             if not isinstance(conclusion, str):
                 raise GitHubError("Missing job conclusion")
             log = self._job_log(prefix, job_id) if conclusion == "failure" else ""
-            result_jobs.append({"github_job_id": job_id, "name": job.get("name") or f"job-{job_id}",
-                                "conclusion": conclusion, "log": log})
+            check_run_id = None
+            check_run_url = job.get("check_run_url")
+            if isinstance(check_run_url, str) and check_run_url.rstrip("/").split("/")[-1].isdecimal():
+                check_run_id = int(check_run_url.rstrip("/").split("/")[-1])
+            job_entry: dict = {
+                "github_job_id": job_id,
+                "name": job.get("name") or f"job-{job_id}",
+                "conclusion": conclusion,
+                "log": log,
+            }
+            if check_run_id is not None:
+                job_entry["check_run_id"] = check_run_id
+            if isinstance(job.get("runner_name"), str):
+                job_entry["runner_name"] = job["runner_name"]
+            result_jobs.append(job_entry)
         # The run resource describes its current attempt; do not project that
         # conclusion backward onto an earlier rerun attempt.
         attempt_conclusion = run.get("conclusion") if run["run_attempt"] == attempt else None
-        return {"repository_id": repository["id"], "github_run_id": run_id,
-                "attempt_number": attempt, "conclusion": attempt_conclusion or "unknown",
-                "jobs": result_jobs}
+        out: dict = {"repository_id": repository["id"], "github_run_id": run_id,
+                     "attempt_number": attempt, "conclusion": attempt_conclusion or "unknown",
+                     "jobs": result_jobs}
+        if isinstance(run.get("workflow_id"), int):
+            out["workflow_id"] = run["workflow_id"]
+        if isinstance(run.get("event"), str):
+            out["event_type"] = run["event"]
+        if isinstance(run.get("head_branch"), str):
+            out["branch"] = run["head_branch"]
+        if isinstance(run.get("head_sha"), str):
+            out["head_sha"] = run["head_sha"]
+        return out
 
     def _job_log(self, prefix: str, job_id: int) -> str:
         response = self._api(f"{prefix}/actions/jobs/{job_id}/logs")

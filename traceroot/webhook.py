@@ -12,8 +12,8 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable
 
-from .core import ConflictError, InputError, _connect, ingest_fixture
-from .github import GitHubClient, GitHubError
+from .core import ConflictError, InputError, _connect, ingest_fixture, record_audit_event
+from .github import GitHubClient, GitHubError, InstallationRevokedError, RateLimitError
 
 
 MAX_WEBHOOK_BYTES = 1_000_000
@@ -33,6 +33,27 @@ def accept_webhook(db_path: str | Path, body: bytes, signature: str,
         raise InputError("Invalid webhook signature")
     if not _DELIVERY.fullmatch(delivery_id):
         raise InputError("Invalid delivery ID")
+    if event == "installation":
+        try:
+            payload = json.loads(body)
+            action = payload["action"]
+            inst_id = str(payload["installation"]["id"])
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise InputError("Invalid installation webhook shape") from exc
+        if action in {"deleted", "suspend"}:
+            with closing(_connect(db_path)) as conn, conn:
+                repos = conn.execute("SELECT github_repo_id FROM repository WHERE installation_id=?",
+                                     (inst_id,)).fetchall()
+                conn.execute("UPDATE repository SET installation_status='REVOKED' WHERE installation_id=?",
+                             (inst_id,))
+                for r in repos:
+                    conn.execute("UPDATE work_item SET status='FAILED', lease_until=NULL, last_error='INSTALLATION_REVOKED' WHERE repository_id=? AND status IN ('PENDING','IN_PROGRESS')",
+                                 (r["github_repo_id"],))
+                    conn.execute("UPDATE run_analysis SET outcome='CANCELLED', wait_reason=NULL WHERE repository_id=? AND stage!='PUBLISHED'",
+                                 (r["github_repo_id"],))
+                    record_audit_event(conn, r["github_repo_id"], "INSTALLATION_REVOKED", "webhook", inst_id, {"action": action})
+            return {"status": "INSTALLATION_REVOKED", "installation_id": inst_id}
+        return {"status": "IGNORED_ACTION"}
     if event != "workflow_run":
         return {"status": "IGNORED_EVENT"}
     try:
@@ -81,11 +102,13 @@ def work_once(db_path: str | Path, token: str,
     now = int(time.time())
     with closing(_connect(db_path)) as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("""SELECT id,repository_id,github_run_id,attempt_number,owner,repo,attempts
-            FROM work_item WHERE
-            (status='PENDING' AND not_before<=?) OR
-            (status='IN_PROGRESS' AND lease_until<=?)
-            ORDER BY not_before,id LIMIT 1""", (now, now)).fetchone()
+        row = conn.execute("""SELECT w.id,w.repository_id,w.github_run_id,w.attempt_number,w.owner,w.repo,w.attempts
+            FROM work_item w
+            LEFT JOIN repository r ON r.github_repo_id=w.repository_id
+            WHERE ((w.status='PENDING' AND w.not_before<=?) OR
+                   (w.status='IN_PROGRESS' AND w.lease_until<=?))
+              AND COALESCE(r.installation_status, 'ACTIVE')='ACTIVE'
+            ORDER BY w.not_before,w.id LIMIT 1""", (now, now)).fetchone()
         if row is None:
             conn.commit()
             return {"status": "IDLE"}
@@ -101,6 +124,22 @@ def work_once(db_path: str | Path, token: str,
                 item["repository_id"], item["github_run_id"], item["attempt_number"]):
             raise GitHubError("Webhook and API execution identity mismatch")
         report = ingest_fixture(db_path, fixture, authenticated_source=True)
+    except InstallationRevokedError:
+        with closing(_connect(db_path)) as conn, conn:
+            conn.execute("UPDATE repository SET installation_status='REVOKED' WHERE github_repo_id=?",
+                         (item["repository_id"],))
+            updated = conn.execute("""UPDATE work_item SET status='FAILED', lease_until=NULL,
+                last_error='INSTALLATION_REVOKED' WHERE id=? AND status='IN_PROGRESS' AND lease_until=?""",
+                (item["id"], claim_lease_until))
+            record_audit_event(conn, item["repository_id"], "INSTALLATION_REVOKED", "worker", item["id"], {})
+        return {"status": "INSTALLATION_REVOKED" if updated.rowcount else "LEASE_LOST", "work_id": item["id"]}
+    except RateLimitError as exc:
+        with closing(_connect(db_path)) as conn, conn:
+            updated = conn.execute("""UPDATE work_item SET status='PENDING', not_before=?, lease_until=NULL,
+                last_error='GITHUB_RATE_LIMIT' WHERE id=? AND status='IN_PROGRESS' AND lease_until=?""",
+                (int(time.time()) + exc.retry_after, item["id"], claim_lease_until))
+        return {"status": "RATE_LIMITED" if updated.rowcount else "LEASE_LOST",
+                "work_id": item["id"], "retry_after": exc.retry_after}
     except (GitHubError, OSError) as exc:
         status = "FAILED" if item["attempts"] + 1 >= MAX_ATTEMPTS else "PENDING"
         with closing(_connect(db_path)) as conn, conn:
@@ -121,3 +160,38 @@ def work_once(db_path: str | Path, token: str,
             (item["id"], claim_lease_until))
     return {"status": "COMPLETED" if updated.rowcount else "LEASE_LOST", "work_id": item["id"],
             "diagnosis_id": report["diagnosis_id"]}
+
+
+def reconcile_repository(db_path: str | Path, owner: str, repo: str, token: str, *,
+                         repository_id: int | None = None,
+                         client_factory: Callable[[str], Any] = GitHubClient,
+                         per_page: int = 30) -> dict[str, Any]:
+    """Cursor-based reconciliation discovering missed completed runs and queueing missing attempts."""
+    if not token:
+        raise InputError("GitHub token is required for reconciliation")
+    client = client_factory(token)
+    runs = client.list_completed_runs(owner, repo, per_page=per_page)
+    queued = 0
+    already_present = 0
+    now = int(time.time())
+    with closing(_connect(db_path)) as conn, conn:
+        for run in runs:
+            run_id = run.get("id")
+            attempt = run.get("run_attempt", 1)
+            repo_id = repository_id or run.get("repository", {}).get("id")
+            if not isinstance(run_id, int) or not isinstance(attempt, int) or not isinstance(repo_id, int):
+                continue
+            exists = conn.execute("""SELECT 1 FROM run_attempt
+                WHERE repository_id=? AND github_run_id=? AND attempt_number=?""",
+                (repo_id, run_id, attempt)).fetchone()
+            if exists:
+                already_present += 1
+                continue
+            cur = conn.execute("""INSERT OR IGNORE INTO work_item
+                (id,repository_id,github_run_id,attempt_number,owner,repo,status,not_before,command_kind)
+                VALUES (?,?,?,?,?,?,?,?,'RECONCILE_ATTEMPT')""",
+                (str(uuid.uuid4()), repo_id, run_id, attempt, owner, repo, "PENDING", now))
+            if cur.rowcount:
+                queued += 1
+    return {"status": "RECONCILED", "scanned": len(runs), "queued": queued,
+            "already_present": already_present}

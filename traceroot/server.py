@@ -1,78 +1,517 @@
-"""Webhook-only HTTP endpoint. Private report APIs need separate user auth."""
+"""HTTP API server: signed webhooks, OIDC job-evidence, and role-authorized endpoints."""
 
 from __future__ import annotations
 
-import json
+import base64
+import hashlib
 import hmac
-import re
+import json
 import os
+import re
+import time
+import urllib.parse
+import uuid
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
-from .core import ConflictError, InputError, get_report, markdown_report
+from .core import (ConflictError, InputError, _connect, delete_evidence,
+                   get_cited_lines, get_report, markdown_report, record_audit_event, redact)
+from .evidence import submit_job_evidence
+from .pipeline import create_analysis_revision
 from .webhook import MAX_WEBHOOK_BYTES, accept_webhook
+
+
+ROLE_RANK = {"READER": 1, "MAINTAINER": 2, "TENANT_ADMIN": 3}
+
+
+def _encode_cursor(created_at: int, item_id: str) -> str:
+    raw = json.dumps({"t": created_at, "i": item_id}, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def _decode_cursor(cursor: str) -> tuple[int, str]:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+        if not isinstance(data, dict) or not isinstance(data.get("t"), int) or not isinstance(data.get("i"), str):
+            raise ValueError("Invalid cursor")
+        return data["t"], data["i"]
+    except (ValueError, UnicodeError, json.JSONDecodeError) as exc:
+        raise InputError("Invalid or expired cursor") from exc
+
+
+def create_user_token(db_path: str | Path, github_user_id: int, raw_token: str,
+                      ttl_seconds: int = 86400) -> None:
+    if not raw_token or github_user_id <= 0:
+        raise InputError("Valid github_user_id and raw_token are required")
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    expires_at = int(time.time()) + ttl_seconds
+    with closing(_connect(db_path)) as conn, conn:
+        conn.execute("INSERT OR REPLACE INTO api_token VALUES (?,?,?)",
+                     (token_hash, github_user_id, expires_at))
 
 
 def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0.1",
                           port: int = 8080, operator_token: str = "",
-                          allowed_repository_ids: frozenset[int] = frozenset()) -> ThreadingHTTPServer:
+                          allowed_repository_ids: frozenset[int] = frozenset(),
+                          oidc_audience: str = "traceroot",
+                          oidc_key_resolver: Any = None) -> ThreadingHTTPServer:
     if not secret:
         raise InputError("Webhook secret is required")
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
-            match = re.fullmatch(
-                r"/api/v1/repositories/(\d+)/runs/(\d+)/attempts/(\d+)/report(?:\?format=(json|markdown))?",
-                self.path)
-            if not match:
-                self._respond(404, {"code": "NOT_FOUND"})
-                return
-            repository_id, run_id, attempt = (int(match.group(i)) for i in (1, 2, 3))
-            supplied = self.headers.get("Authorization", "")
-            if not operator_token or not hmac.compare_digest(supplied, "Bearer " + operator_token):
-                self._respond(401, {"code": "UNAUTHENTICATED"})
-                return
-            if repository_id not in allowed_repository_ids:
-                self._respond(404, {"code": "NOT_FOUND"})
-                return
+        def _authenticate_user(self) -> int | None:
+            header = self.headers.get("Authorization", "")
+            if not header.startswith("Bearer "):
+                return None
+            raw = header[7:]
+            if not raw:
+                return None
+            token_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+            with closing(_connect(db_path)) as conn:
+                row = conn.execute("SELECT github_user_id, expires_at FROM api_token WHERE token_hash=?",
+                                   (token_hash,)).fetchone()
+                if row is None:
+                    return None
+                if row["expires_at"] is not None and row["expires_at"] <= int(time.time()):
+                    return None
+                return int(row["github_user_id"])
+
+        def _authorize_repo(self, user_id: int, github_repo_id: int, min_role: str) -> str | None:
+            """Return 'OK', 'NOT_FOUND' (tenant-neutral), or 'FORBIDDEN'."""
+            with closing(_connect(db_path)) as conn:
+                row = conn.execute("""SELECT u.role FROM user_role u
+                    JOIN repository r ON r.id=u.repository_id
+                    WHERE u.github_user_id=? AND r.github_repo_id=?""",
+                    (user_id, github_repo_id)).fetchone()
+                if row is None:
+                    return "NOT_FOUND"
+                if ROLE_RANK.get(row["role"], 0) < ROLE_RANK[min_role]:
+                    return "FORBIDDEN"
+                return "OK"
+
+        def _error(self, status: int, code: str, message: str) -> None:
+            self._respond(status, {"code": code, "message": message, "request_id": str(uuid.uuid4())})
+
+        def _read_json_body(self, limit: int = 100_000) -> dict[str, Any]:
+            length = self.headers.get("Content-Length", "")
+            if not length.isdecimal() or int(length) > limit:
+                raise ConflictError("PAYLOAD_TOO_LARGE")
+            raw = self.rfile.read(int(length))
             try:
-                report = get_report(db_path, repository_id, run_id, attempt)
-            except InputError:
-                self._respond(404, {"code": "NOT_FOUND"})
+                data = json.loads(raw)
+            except (UnicodeError, json.JSONDecodeError) as exc:
+                raise InputError("Invalid JSON body") from exc
+            if not isinstance(data, dict):
+                raise InputError("JSON body must be an object")
+            return data
+
+        def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            query = urllib.parse.parse_qs(parsed.query)
+
+            if path == "/healthz":
+                self._respond(200, {"status": "ok"})
                 return
-            if match.group(4) == "markdown":
-                encoded = markdown_report(report).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/markdown; charset=utf-8")
-                self.send_header("Content-Length", str(len(encoded)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(encoded)
+
+            # Legacy single-operator pilot report endpoint
+            legacy = re.fullmatch(r"/api/v1/repositories/(\d+)/runs/(\d+)/attempts/(\d+)/report", path)
+            if legacy:
+                repository_id, run_id, attempt = (int(legacy.group(i)) for i in (1, 2, 3))
+                supplied = self.headers.get("Authorization", "")
+                if not operator_token or not hmac.compare_digest(supplied, "Bearer " + operator_token):
+                    self._error(401, "UNAUTHENTICATED", "Authentication required")
+                    return
+                if repository_id not in allowed_repository_ids:
+                    self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                    return
+                try:
+                    report = get_report(db_path, repository_id, run_id, attempt)
+                except InputError:
+                    self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                    return
+                fmt = query.get("format", ["json"])[0]
+                if fmt == "markdown":
+                    self._respond_markdown(200, markdown_report(report))
+                    return
+                self._respond(200, report)
                 return
-            self._respond(200, report)
+
+            user_id = self._authenticate_user()
+            if user_id is None:
+                self._error(401, "UNAUTHENTICATED", "Valid bearer token required")
+                return
+
+            # GET /api/v1/repositories
+            if path == "/api/v1/repositories":
+                limit = min(int(query.get("limit", ["50"])[0]), 100) if query.get("limit", ["50"])[0].isdecimal() else 50
+                cursor = query.get("cursor", [None])[0]
+                try:
+                    c_time, c_id = _decode_cursor(cursor) if cursor else (0, "")
+                except InputError as exc:
+                    self._error(400, "INVALID_CURSOR", str(exc))
+                    return
+                with closing(_connect(db_path)) as conn:
+                    rows = conn.execute("""SELECT r.id, r.github_repo_id, r.owner, r.name, r.installation_status, r.created_at, u.role
+                        FROM repository r JOIN user_role u ON u.repository_id=r.id
+                        WHERE u.github_user_id=? AND (r.created_at > ? OR (r.created_at = ? AND r.id > ?))
+                        ORDER BY r.created_at ASC, r.id ASC LIMIT ?""",
+                        (user_id, c_time, c_time, c_id, limit + 1)).fetchall()
+                items = [{"repository_id": r["id"], "github_repo_id": r["github_repo_id"],
+                          "owner": r["owner"], "name": r["name"],
+                          "installation_status": r["installation_status"], "role": r["role"]}
+                         for r in rows[:limit]]
+                next_cursor = _encode_cursor(rows[limit - 1]["created_at"], rows[limit - 1]["id"]) if len(rows) > limit else None
+                self._respond(200, {"items": items, "next_cursor": next_cursor})
+                return
+
+            # GET /api/v1/repositories/{repo_uuid}/runs
+            m = re.fullmatch(r"/api/v1/repositories/([A-Za-z0-9-]+)/runs", path)
+            if m:
+                repo_uuid = m.group(1)
+                with closing(_connect(db_path)) as conn:
+                    repo = conn.execute("""SELECT r.github_repo_id FROM repository r
+                        JOIN user_role u ON u.repository_id=r.id
+                        WHERE r.id=? AND u.github_user_id=?""", (repo_uuid, user_id)).fetchone()
+                    if repo is None:
+                        self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                        return
+                    sql = """SELECT github_run_id, attempt_number, conclusion, workflow_id, branch, created_at
+                        FROM run_attempt WHERE repository_id=?"""
+                    params: list[Any] = [repo["github_repo_id"]]
+                    if "conclusion" in query:
+                        sql += " AND conclusion=?"
+                        params.append(query["conclusion"][0])
+                    if "workflow_id" in query and query["workflow_id"][0].isdecimal():
+                        sql += " AND workflow_id=?"
+                        params.append(int(query["workflow_id"][0]))
+                    sql += " ORDER BY github_run_id DESC, attempt_number DESC LIMIT ?"
+                    limit = min(int(query.get("limit", ["50"])[0]), 100) if query.get("limit", ["50"])[0].isdecimal() else 50
+                    params.append(limit)
+                    runs = [dict(r) for r in conn.execute(sql, params).fetchall()]
+                self._respond(200, {"items": runs, "next_cursor": None})
+                return
+
+            # GET /api/v1/runs/{run_id}/attempts
+            m = re.fullmatch(r"/api/v1/runs/(\d+)/attempts", path)
+            if m:
+                run_id = int(m.group(1))
+                with closing(_connect(db_path)) as conn:
+                    rows = conn.execute("""SELECT a.attempt_uuid, a.repository_id, a.github_run_id, a.attempt_number, a.conclusion
+                        FROM run_attempt a
+                        JOIN repository r ON r.github_repo_id=a.repository_id
+                        JOIN user_role u ON u.repository_id=r.id
+                        WHERE a.github_run_id=? AND u.github_user_id=?
+                        ORDER BY a.attempt_number DESC""", (run_id, user_id)).fetchall()
+                if not rows:
+                    self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                    return
+                self._respond(200, {"items": [dict(r) for r in rows], "next_cursor": None})
+                return
+
+            # GET /api/v1/attempts/{attempt_uuid}
+            m = re.fullmatch(r"/api/v1/attempts/([A-Za-z0-9-]+)", path)
+            if m:
+                att_uuid = m.group(1)
+                with closing(_connect(db_path)) as conn:
+                    att = conn.execute("SELECT * FROM run_attempt WHERE attempt_uuid=?", (att_uuid,)).fetchone()
+                    if att is None or self._authorize_repo(user_id, att["repository_id"], "READER") != "OK":
+                        self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                        return
+                    analysis = conn.execute("""SELECT id, revision, stage, wait_reason, outcome, updated_at
+                        FROM run_analysis WHERE repository_id=? AND github_run_id=? AND attempt_number=?
+                        ORDER BY revision DESC LIMIT 1""",
+                        (att["repository_id"], att["github_run_id"], att["attempt_number"])).fetchone()
+                self._respond(200, {
+                    "attempt_id": att["attempt_uuid"],
+                    "github_run_id": att["github_run_id"],
+                    "attempt_number": att["attempt_number"],
+                    "execution_status": att["conclusion"],
+                    "analysis": dict(analysis) if analysis else None,
+                })
+                return
+
+            # GET /api/v1/attempts/{attempt_uuid}/groups
+            m = re.fullmatch(r"/api/v1/attempts/([A-Za-z0-9-]+)/groups", path)
+            if m:
+                att_uuid = m.group(1)
+                with closing(_connect(db_path)) as conn:
+                    att = conn.execute("SELECT * FROM run_attempt WHERE attempt_uuid=?", (att_uuid,)).fetchone()
+                    if att is None or self._authorize_repo(user_id, att["repository_id"], "READER") != "OK":
+                        self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                        return
+                    groups = conn.execute("""SELECT id, job_id, fingerprint, revision, predecessor_group_id, created_at
+                        FROM correlated_group WHERE repository_id=? AND github_run_id=? AND attempt_number=?
+                        ORDER BY created_at ASC, id ASC""",
+                        (att["repository_id"], att["github_run_id"], att["attempt_number"])).fetchall()
+                self._respond(200, {"items": [dict(g) for g in groups], "next_cursor": None})
+                return
+
+            # GET /api/v1/attempts/{attempt_uuid}/report
+            m = re.fullmatch(r"/api/v1/attempts/([A-Za-z0-9-]+)/report", path)
+            if m:
+                att_uuid = m.group(1)
+                with closing(_connect(db_path)) as conn:
+                    att = conn.execute("SELECT * FROM run_attempt WHERE attempt_uuid=?", (att_uuid,)).fetchone()
+                if att is None or self._authorize_repo(user_id, att["repository_id"], "READER") != "OK":
+                    self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                    return
+                try:
+                    report = get_report(db_path, att["repository_id"], att["github_run_id"], att["attempt_number"])
+                except InputError:
+                    self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                    return
+                if query.get("format", ["json"])[0] == "markdown":
+                    self._respond_markdown(200, markdown_report(report))
+                    return
+                self._respond(200, report)
+                return
+
+            # GET /api/v1/groups/{group_id}/diagnoses
+            m = re.fullmatch(r"/api/v1/groups/([A-Za-z0-9-]+)/diagnoses", path)
+            if m:
+                grp_id = m.group(1)
+                with closing(_connect(db_path)) as conn:
+                    grp = conn.execute("SELECT * FROM correlated_group WHERE id=?", (grp_id,)).fetchone()
+                    if grp is None or self._authorize_repo(user_id, grp["repository_id"], "READER") != "OK":
+                        self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                        return
+                    diags = conn.execute("""SELECT id, revision, snapshot_id, snapshot_hash
+                        FROM diagnosis WHERE repository_id=? AND github_run_id=? AND attempt_number=?
+                        ORDER BY revision DESC""",
+                        (grp["repository_id"], grp["github_run_id"], grp["attempt_number"])).fetchall()
+                self._respond(200, {"items": [dict(d) for d in diags], "next_cursor": None})
+                return
+
+            # GET /api/v1/diagnoses/{diagnosis_id}
+            m = re.fullmatch(r"/api/v1/diagnoses/([A-Za-z0-9-]+)", path)
+            if m:
+                diag_id = m.group(1)
+                with closing(_connect(db_path)) as conn:
+                    diag = conn.execute("SELECT * FROM diagnosis WHERE id=?", (diag_id,)).fetchone()
+                    if diag is None or self._authorize_repo(user_id, diag["repository_id"], "READER") != "OK":
+                        self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                        return
+                    report = json.loads(diag["report_json"])
+                self._respond(200, report)
+                return
+
+            # GET /api/v1/evidence/{evidence_id}/spans/{span_id}
+            m = re.fullmatch(r"/api/v1/evidence/([A-Za-z0-9-]+)/spans/([A-Za-z0-9-]+)", path)
+            if m:
+                ev_id, span_id = m.group(1), m.group(2)
+                with closing(_connect(db_path)) as conn:
+                    ev = conn.execute("""SELECT e.id, e.content_hash, e.availability, j.repository_id
+                        FROM evidence_version e JOIN job_execution j ON j.id=e.job_id WHERE e.id=?""",
+                        (ev_id,)).fetchone()
+                    if ev is None or self._authorize_repo(user_id, ev["repository_id"], "READER") != "OK":
+                        self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                        return
+                    if ev["availability"] == "DELETED":
+                        self._respond(200, {"evidence_version_id": ev_id, "span_id": span_id,
+                                            "availability": "DELETED", "text": None, "canonical_hash": None})
+                        return
+                    span = conn.execute("SELECT line_start, line_end, content_hash FROM evidence_span WHERE id=? AND evidence_id=?",
+                                        (span_id, ev_id)).fetchone()
+                    if span is None:
+                        self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                        return
+                try:
+                    text = get_cited_lines(db_path, ev_id, span["content_hash"],
+                                           span["line_start"], span["line_end"])
+                except InputError:
+                    self._respond(200, {"evidence_version_id": ev_id, "span_id": span_id,
+                                        "availability": "DELETED", "text": None, "canonical_hash": None})
+                    return
+                self._respond(200, {"evidence_version_id": ev_id, "span_id": span_id,
+                                    "availability": "AVAILABLE", "text": text,
+                                    "canonical_hash": span["content_hash"]})
+                return
+
+            self._error(404, "RESOURCE_NOT_FOUND", "Endpoint not found")
 
         def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
-            if self.path != "/api/v1/webhooks/github":
-                self._respond(404, {"code": "NOT_FOUND"})
+            if self.path == "/api/v1/webhooks/github":
+                length = self.headers.get("Content-Length", "")
+                if not length.isdecimal() or int(length) > MAX_WEBHOOK_BYTES:
+                    self._error(413, "PAYLOAD_TOO_LARGE", "Payload exceeds limit")
+                    return
+                self.connection.settimeout(10)
+                body = self.rfile.read(int(length))
+                try:
+                    result = accept_webhook(
+                        db_path, body, self.headers.get("X-Hub-Signature-256", ""),
+                        self.headers.get("X-GitHub-Delivery", ""),
+                        self.headers.get("X-GitHub-Event", ""), secret)
+                except InputError:
+                    self._error(401, "INVALID_WEBHOOK", "Invalid webhook signature or payload")
+                    return
+                except ConflictError:
+                    self._error(409, "DELIVERY_CONFLICT", "Delivery ID reused with different payload")
+                    return
+                self._respond(202, result)
                 return
-            length = self.headers.get("Content-Length", "")
-            if not length.isdecimal() or int(length) > MAX_WEBHOOK_BYTES:
-                self._respond(413, {"code": "PAYLOAD_TOO_LARGE"})
+
+            # POST /api/v1/job-evidence (OIDC-authenticated CI job)
+            if self.path == "/api/v1/job-evidence":
+                auth = self.headers.get("Authorization", "")
+                if not auth.startswith("Bearer "):
+                    self._error(401, "UNAUTHENTICATED", "OIDC bearer token required")
+                    return
+                length = self.headers.get("Content-Length", "")
+                if not length.isdecimal() or int(length) > MAX_WEBHOOK_BYTES:
+                    self._error(413, "PAYLOAD_TOO_LARGE", "Payload exceeds limit")
+                    return
+                raw_body = self.rfile.read(int(length))
+                payload_kind = self.headers.get("X-TraceRoot-Payload-Kind", "CHECKOUT_ATTESTATION")
+                try:
+                    result = submit_job_evidence(
+                        db_path, auth[7:], payload_kind, raw_body,
+                        expected_audience=oidc_audience, key_resolver=oidc_key_resolver,
+                    )
+                except ConflictError as exc:
+                    self._error(409, "IDEMPOTENCY_CONFLICT", str(exc))
+                    return
+                except InputError as exc:
+                    self._error(401, "UNAUTHENTICATED", str(exc))
+                    return
+                self._respond(202, result)
                 return
-            self.connection.settimeout(10)
-            body = self.rfile.read(int(length))
-            try:
-                result = accept_webhook(
-                    db_path, body, self.headers.get("X-Hub-Signature-256", ""),
-                    self.headers.get("X-GitHub-Delivery", ""),
-                    self.headers.get("X-GitHub-Event", ""), secret)
-            except InputError:
-                self._respond(401, {"code": "INVALID_WEBHOOK"})
+
+            user_id = self._authenticate_user()
+            if user_id is None:
+                self._error(401, "UNAUTHENTICATED", "Valid bearer token required")
                 return
-            except ConflictError:
-                self._respond(409, {"code": "DELIVERY_CONFLICT"})
+
+            # POST /api/v1/attempts/{attempt_uuid}/analyses
+            m = re.fullmatch(r"/api/v1/attempts/([A-Za-z0-9-]+)/analyses", self.path)
+            if m:
+                att_uuid = m.group(1)
+                idem_key = self.headers.get("Idempotency-Key", "")
+                if not idem_key:
+                    self._error(400, "MISSING_IDEMPOTENCY_KEY", "Idempotency-Key header is required")
+                    return
+                try:
+                    body = self._read_json_body()
+                except (InputError, ConflictError) as exc:
+                    self._error(400, "INVALID_INPUT", str(exc))
+                    return
+                body_hash = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+                with closing(_connect(db_path)) as conn:
+                    att = conn.execute("SELECT * FROM run_attempt WHERE attempt_uuid=?", (att_uuid,)).fetchone()
+                    if att is None:
+                        self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                        return
+                    authz = self._authorize_repo(user_id, att["repository_id"], "MAINTAINER")
+                    if authz == "NOT_FOUND":
+                        self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                        return
+                    if authz == "FORBIDDEN":
+                        self._error(403, "FORBIDDEN", "Maintainer role required")
+                        return
+                    prior = conn.execute("SELECT * FROM analysis_operation WHERE idempotency_key=?",
+                                         (idem_key,)).fetchone()
+                    if prior:
+                        if prior["body_hash"] != body_hash:
+                            self._error(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key reused with different body")
+                            return
+                        self._respond(200, {"operation_id": prior["id"], "analysis_id": prior["analysis_id"],
+                                            "status_url": f"/api/v1/attempts/{att_uuid}"})
+                        return
+                rev = create_analysis_revision(
+                    db_path, att["repository_id"], att["github_run_id"], att["attempt_number"],
+                    trigger_reason=str(body.get("reason", "MANUAL_REQUEST"))[:64],
+                    analysis_profile=str(body.get("analysis_profile", "DETERMINISTIC"))[:64],
+                )
+                op_id = str(uuid.uuid4())
+                with closing(_connect(db_path)) as conn, conn:
+                    conn.execute("""INSERT INTO analysis_operation VALUES (?,?,?,?,?,?,?,?)""",
+                                 (op_id, idem_key, body_hash, att["repository_id"],
+                                  att["github_run_id"], att["attempt_number"],
+                                  rev["analysis_id"], int(time.time())))
+                self._respond(202, {"operation_id": op_id, "analysis_id": rev["analysis_id"],
+                                    "status_url": f"/api/v1/attempts/{att_uuid}"})
                 return
-            self._respond(202, result)
+
+            # POST /api/v1/diagnoses/{diagnosis_id}/feedback
+            m = re.fullmatch(r"/api/v1/diagnoses/([A-Za-z0-9-]+)/feedback", self.path)
+            if m:
+                diag_id = m.group(1)
+                try:
+                    body = self._read_json_body()
+                except (InputError, ConflictError) as exc:
+                    self._error(400, "INVALID_INPUT", str(exc))
+                    return
+                fb_type = body.get("feedback_type")
+                if fb_type not in {"CORRECT", "INCORRECT", "PARTIAL"}:
+                    self._error(400, "INVALID_INPUT", "Invalid feedback_type")
+                    return
+                comment = redact(str(body.get("comment", "")))[:1000]
+                with closing(_connect(db_path)) as conn, conn:
+                    diag = conn.execute("SELECT repository_id FROM diagnosis WHERE id=?", (diag_id,)).fetchone()
+                    if diag is None:
+                        self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                        return
+                    authz = self._authorize_repo(user_id, diag["repository_id"], "MAINTAINER")
+                    if authz == "NOT_FOUND":
+                        self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                        return
+                    if authz == "FORBIDDEN":
+                        self._error(403, "FORBIDDEN", "Maintainer role required")
+                        return
+                    fb_id = str(uuid.uuid4())
+                    now = int(time.time())
+                    conn.execute("""INSERT INTO diagnosis_feedback VALUES (?,?,?,?,?,?,?)""",
+                                 (fb_id, diag_id, user_id, fb_type, body.get("claim_id"), comment, now))
+                    record_audit_event(conn, diag["repository_id"], "FEEDBACK_SUBMITTED",
+                                       str(user_id), fb_id, {"diagnosis_id": diag_id, "feedback_type": fb_type})
+                self._respond(201, {"feedback_id": fb_id, "created_at": now})
+                return
+
+            # POST /api/v1/evidence/{evidence_id}/delete
+            m = re.fullmatch(r"/api/v1/evidence/([A-Za-z0-9-]+)/delete", self.path)
+            if m:
+                ev_id = m.group(1)
+                try:
+                    body = self._read_json_body()
+                except (InputError, ConflictError) as exc:
+                    self._error(400, "INVALID_INPUT", str(exc))
+                    return
+                with closing(_connect(db_path)) as conn:
+                    ev = conn.execute("""SELECT j.repository_id FROM evidence_version e
+                        JOIN job_execution j ON j.id=e.job_id WHERE e.id=?""", (ev_id,)).fetchone()
+                if ev is None:
+                    self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                    return
+                authz = self._authorize_repo(user_id, ev["repository_id"], "TENANT_ADMIN")
+                if authz == "NOT_FOUND":
+                    self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                    return
+                if authz == "FORBIDDEN":
+                    self._error(403, "FORBIDDEN", "Tenant admin role required")
+                    return
+                reason = str(body.get("reason", "PRIVACY_REQUEST"))
+                try:
+                    affected = delete_evidence(db_path, ev_id, reason)
+                except InputError as exc:
+                    self._error(400, "INVALID_INPUT", str(exc))
+                    return
+                self._respond(200, {"evidence_id": ev_id, "affected_snapshots": affected})
+                return
+
+            self._error(404, "RESOURCE_NOT_FOUND", "Endpoint not found")
+
+        def _respond_markdown(self, status: int, content: str) -> None:
+            encoded = content.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(encoded)
 
         def _respond(self, status: int, data: dict) -> None:
             encoded = json.dumps(data, sort_keys=True).encode("utf-8")

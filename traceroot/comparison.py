@@ -6,9 +6,14 @@ ancestry from timestamps and does not promote a selected baseline to a cause.
 
 from __future__ import annotations
 
-from typing import Any
+import json
+import time
+import uuid
+from contextlib import closing
+from pathlib import Path
+from typing import Any, Callable
 
-from .core import InputError
+from .core import InputError, _connect, record_audit_event
 
 
 ALGORITHM_VERSION = "push-baseline-1"
@@ -124,3 +129,109 @@ def decide_baseline(failing: dict[str, Any], candidates: list[dict[str, Any]],
     return {**base, "status": "FULL_COMPARABILITY" if required and not chosen["missing_required_domains"]
             else "LIMITED_COMPARABILITY", "selected_job_id": chosen["job_id"],
             "missing_required_domains": chosen["missing_required_domains"]}
+
+
+COMPARISON_DOMAINS = (
+    "runtime",
+    "declared_dependencies",
+    "installed_dependencies",
+    "runner",
+    "actions",
+    "services",
+    "workflow_config",
+    "test_outcomes",
+)
+
+
+def evaluate_domain_comparison(failing_env: dict[str, Any], candidate_env: dict[str, Any]) -> dict[str, Any]:
+    """Compare domains between failing and candidate jobs without conflating declared and installed."""
+    domains: dict[str, dict[str, Any]] = {}
+    for domain in COMPARISON_DOMAINS:
+        left = failing_env.get(domain)
+        right = candidate_env.get(domain)
+        if left is None or right is None:
+            domains[domain] = {"status": "UNKNOWN", "left": left, "right": right}
+        elif left == right:
+            domains[domain] = {"status": "MATCH", "left": left, "right": right}
+        else:
+            domains[domain] = {"status": "DIFFERENT", "left": left, "right": right}
+    return domains
+
+
+def run_baseline_comparison(db_path: str | Path, repository_id: int, run_id: int, attempt: int, *,
+                            mechanism: str = "UNKNOWN_MECHANISM",
+                            compare_fn: Callable[[str, str], dict[str, Any]] | None = None,
+                            failed_github_job_id: int | None = None) -> dict[str, Any]:
+    """Acquire historical candidates from DB, verify ancestry, decide baseline, and persist results."""
+    now = int(time.time())
+    with closing(_connect(db_path)) as conn, conn:
+        if failed_github_job_id is not None:
+            failing_row = conn.execute("""SELECT * FROM job_execution
+                WHERE repository_id=? AND github_run_id=? AND attempt_number=? AND github_job_id=?""",
+                (repository_id, run_id, attempt, failed_github_job_id)).fetchone()
+        else:
+            failing_row = conn.execute("""SELECT * FROM job_execution
+                WHERE repository_id=? AND github_run_id=? AND attempt_number=? AND conclusion='failure'
+                ORDER BY github_job_id LIMIT 1""", (repository_id, run_id, attempt)).fetchone()
+        if failing_row is None:
+            raise InputError("Failing job not found for comparison")
+
+        def _row_to_candidate(row: Any) -> dict[str, Any]:
+            env = json.loads(row["environment_json"]) if row["environment_json"] else {}
+            observed_domains = [k for k, v in env.items() if v is not None]
+            if row["checked_out_sha"]:
+                observed_domains.append("source")
+            return {
+                "job_id": row["github_job_id"],
+                "repository_id": row["repository_id"],
+                "workflow_id": row["workflow_id"],
+                "event_type": row["event_type"],
+                "branch": row["branch"],
+                "job_identity": row["job_identity"] or row["name"],
+                "matrix_signature": row["matrix_signature"] or "",
+                "conclusion": row["conclusion"],
+                "checkout_status": row["checkout_status"],
+                "checked_out_sha": row["checked_out_sha"],
+                "completed_at_epoch": row["completed_at_epoch"] or 0,
+                "observed_domains": sorted(set(observed_domains)),
+                "environment": env,
+            }
+
+        failing = _row_to_candidate(failing_row)
+        cand_rows = conn.execute("""SELECT * FROM job_execution
+            WHERE repository_id=? AND NOT (github_run_id=? AND attempt_number=?)
+            ORDER BY completed_at_epoch DESC, github_job_id ASC LIMIT ?""",
+            (repository_id, run_id, attempt, MAX_CANDIDATES)).fetchall()
+        candidates: list[dict[str, Any]] = []
+        cand_envs: dict[int, dict[str, Any]] = {}
+        for row in cand_rows:
+            cand = _row_to_candidate(row)
+            if (compare_fn is not None
+                    and failing.get("checkout_status") == "INSTRUMENTED_CHECKOUT"
+                    and cand.get("checkout_status") == "INSTRUMENTED_CHECKOUT"
+                    and failing.get("checked_out_sha") and cand.get("checked_out_sha")
+                    and cand["checked_out_sha"] != failing["checked_out_sha"]):
+                cand["ancestry"] = compare_fn(cand["checked_out_sha"], failing["checked_out_sha"])
+            else:
+                cand["ancestry"] = {"status": "UNKNOWN"}
+            cand_envs[cand["job_id"]] = cand.pop("environment")
+            candidates.append(cand)
+
+        decision = decide_baseline(failing, candidates, mechanism=mechanism)
+        decision_id = str(uuid.uuid4())
+        conn.execute("""INSERT INTO baseline_decision VALUES (?,?,?,?,?,?,?,?,?)""",
+                     (decision_id, repository_id, failing["job_id"], ALGORITHM_VERSION,
+                      mechanism, decision["status"], decision["selected_job_id"],
+                      json.dumps(decision, sort_keys=True), now))
+        selected_id = decision["selected_job_id"]
+        domains = (evaluate_domain_comparison(failing["environment"], cand_envs[selected_id])
+                   if selected_id is not None and selected_id in cand_envs else {})
+        comp_id = str(uuid.uuid4())
+        conn.execute("""INSERT INTO comparison_result VALUES (?,?,?,?,?,?,?,?)""",
+                     (comp_id, decision_id, failing["job_id"], selected_id,
+                      ALGORITHM_VERSION, json.dumps(domains, sort_keys=True),
+                      json.dumps([], sort_keys=True), now))
+        record_audit_event(conn, repository_id, "BASELINE_DECIDED", ALGORITHM_VERSION,
+                           decision_id, {"status": decision["status"], "selected_job_id": selected_id})
+        return {"baseline_decision_id": decision_id, "comparison_result_id": comp_id,
+                "decision": decision, "domains": domains}
