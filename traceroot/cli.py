@@ -16,6 +16,8 @@ from .core import (ConflictError, InputError, delete_evidence, get_report,
                    grant_user_role, ingest_fixture, markdown_report,
                    register_repository, set_repository_policy)
 from .diagnosis import publish_diagnosis_revision
+from .db import apply_postgres_migrations, DatabaseConfig
+from .evaluation import load_and_run_evaluation
 from .github import GitHubClient, GitHubError
 from .knowledge import create_issue, review_issue_mapping
 from .server import create_user_token, serve_webhooks
@@ -103,6 +105,11 @@ def main(argv: list[str] | None = None) -> int:
     deletion.add_argument("evidence_id")
     deletion.add_argument("--reason", choices=("RETENTION", "PRIVACY_REQUEST", "SECRET_EXPOSURE"),
                           default="PRIVACY_REQUEST")
+
+    eval_cmd = commands.add_parser("run-eval", help="Run paired A/B/C evaluation on a labelled corpus")
+    eval_cmd.add_argument("path", type=Path)
+
+    commands.add_parser("migrate-postgres", help="Apply PostgreSQL schema and RLS migrations")
 
     report = commands.add_parser("report", help="Read a deterministic report")
     report.add_argument("repository_id", type=int)
@@ -193,6 +200,13 @@ def main(argv: list[str] | None = None) -> int:
             count = delete_evidence(args.db, args.evidence_id, args.reason)
             print(json.dumps({"affected_snapshots": count, "evidence_id": args.evidence_id},
                              sort_keys=True))
+        elif args.command == "run-eval":
+            print(json.dumps(load_and_run_evaluation(args.path), indent=2, sort_keys=True))
+        elif args.command == "migrate-postgres":
+            cfg = DatabaseConfig.from_environment()
+            if cfg.backend != "postgres":
+                raise InputError("TRACEROOT_DATABASE_URL must be a postgresql:// DSN")
+            print(json.dumps({"applied": apply_postgres_migrations(cfg.dsn)}, sort_keys=True))
         else:
             result = get_report(args.db, args.repository_id, args.github_run_id, args.attempt_number)
             if args.format == "json":

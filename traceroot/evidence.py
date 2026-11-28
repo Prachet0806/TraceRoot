@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
+import io
 import json
 import re
+import stat
+import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
+import zipfile
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -19,6 +26,12 @@ from .core import (ConflictError, InputError, QuarantineError, REDACTION_VERSION
 
 MAX_JUNIT_BYTES = 1_000_000
 MAX_TESTCASES = 5_000
+MAX_ZIP_BYTES = 2_000_000
+MAX_ZIP_UNCOMPRESSED_BYTES = 10_000_000
+MAX_ZIP_ENTRIES = 100
+MAX_JWKS_BYTES = 262_144
+GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
+GITHUB_OIDC_JWKS_URL = "https://token.actions.githubusercontent.com/.well-known/jwks"
 JUNIT_PARSER_VERSION = "junit-xml-1"
 _FORBIDDEN_XML = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
@@ -59,6 +72,41 @@ class LocalEvidenceStore:
         path = self._safe_path(key)
         if path.exists():
             path.unlink()
+
+
+def extract_bounded_zip(raw_bytes: bytes, *, max_compressed: int = MAX_ZIP_BYTES,
+                        max_uncompressed: int = MAX_ZIP_UNCOMPRESSED_BYTES,
+                        max_entries: int = MAX_ZIP_ENTRIES) -> dict[str, bytes]:
+    """Decompress a ZIP archive in memory with strict traversal, symlink, and zip-bomb limits."""
+    if not isinstance(raw_bytes, bytes) or not raw_bytes or len(raw_bytes) > max_compressed:
+        raise QuarantineError("Archive empty or exceeds compressed size limit")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
+    except zipfile.BadZipFile as exc:
+        raise QuarantineError("Invalid ZIP archive") from exc
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > max_entries:
+            raise QuarantineError("Archive exceeds entry count limit")
+        total_out = 0
+        files: dict[str, bytes] = {}
+        for info in infos:
+            name = info.filename
+            if name.startswith("/") or name.startswith("\\") or ".." in Path(name).parts or ":" in name:
+                raise QuarantineError("Archive path traversal rejected")
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == stat.S_IFLNK:
+                raise QuarantineError("Archive symlink entry rejected")
+            if info.is_dir():
+                continue
+            if info.file_size > max_uncompressed or total_out + info.file_size > max_uncompressed:
+                raise QuarantineError("Archive exceeds uncompressed size limit")
+            data = zf.read(info.filename)
+            if len(data) > max_uncompressed or total_out + len(data) > max_uncompressed:
+                raise QuarantineError("Archive decompressed size mismatch or limit exceeded")
+            total_out += len(data)
+            files[name] = data
+        return files
 
 
 def parse_junit_xml(raw_bytes: bytes, *, max_bytes: int = MAX_JUNIT_BYTES,
@@ -150,11 +198,113 @@ def _b64url_decode(segment: str) -> bytes:
     return base64.urlsafe_b64decode(padded.encode("ascii"))
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):  # type: ignore[override]
+        return None
+
+
+_SHA256_DIGEST_INFO_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
+
+
+class _PureRSAPublicKey:
+    """RFC 8017 RSASSA-PKCS1-v1_5 SHA-256 verifier when cryptography is unavailable."""
+
+    def __init__(self, n: int, e: int) -> None:
+        self.n = n
+        self.e = e
+
+    def verify_rs256(self, signature: bytes, signing_input: bytes) -> None:
+        k = (self.n.bit_length() + 7) // 8
+        if len(signature) != k:
+            raise InputError("Invalid OIDC token signature")
+        em = pow(int.from_bytes(signature, "big"), self.e, self.n).to_bytes(k, "big")
+        digest_info = _SHA256_DIGEST_INFO_PREFIX + hashlib.sha256(signing_input).digest()
+        ps_len = k - len(digest_info) - 3
+        if ps_len < 8:
+            raise InputError("Invalid OIDC RSA key size")
+        expected = b"\x00\x01" + (b"\xff" * ps_len) + b"\x00" + digest_info
+        if not hmac.compare_digest(em, expected):
+            raise InputError("Invalid OIDC token signature")
+
+
+def _verify_rs256(pub_key: Any, signature: bytes, signing_input: bytes) -> None:
+    if isinstance(pub_key, _PureRSAPublicKey):
+        pub_key.verify_rs256(signature, signing_input)
+        return
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+    except ImportError as exc:
+        raise InputError("cryptography package is required for OIDC verification") from exc
+    try:
+        pub_key.verify(signature, signing_input, padding.PKCS1v15(), hashes.SHA256())
+    except (InvalidSignature, ValueError, TypeError) as exc:
+        raise InputError("Invalid OIDC token signature") from exc
+
+
+class GitHubOIDCJWKSResolver:
+    """Fetch and cache GitHub Actions OIDC RSA public keys by key ID (kid), failing closed."""
+
+    def __init__(self, jwks_url: str = GITHUB_OIDC_JWKS_URL, ttl_seconds: int = 3600) -> None:
+        if not jwks_url.startswith("https://"):
+            raise InputError("JWKS URL must use HTTPS")
+        self.jwks_url = jwks_url
+        self.ttl_seconds = ttl_seconds
+        self._keys: dict[str, Any] = {}
+        self._fetched_at = 0.0
+        self._lock = threading.Lock()
+
+    def _refresh(self) -> None:
+        req = urllib.request.Request(self.jwks_url, headers={"User-Agent": "TraceRoot/0.1"})
+        try:
+            with urllib.request.build_opener(_NoRedirect).open(req, timeout=10) as resp:
+                if resp.status != 200:
+                    raise InputError("Failed to fetch OIDC JWKS")
+                raw = resp.read(MAX_JWKS_BYTES + 1)
+                if len(raw) > MAX_JWKS_BYTES:
+                    raise InputError("OIDC JWKS response exceeds limit")
+                payload = json.loads(raw)
+        except (urllib.error.URLError, ValueError, json.JSONDecodeError) as exc:
+            raise InputError("OIDC JWKS retrieval failed") from exc
+        keys = payload.get("keys") if isinstance(payload, dict) else None
+        if not isinstance(keys, list):
+            raise InputError("Invalid OIDC JWKS format")
+        parsed: dict[str, Any] = {}
+        for jwk in keys:
+            if not isinstance(jwk, dict) or jwk.get("kty") != "RSA":
+                continue
+            kid = jwk.get("kid")
+            n_b64, e_b64 = jwk.get("n"), jwk.get("e")
+            if not isinstance(kid, str) or not isinstance(n_b64, str) or not isinstance(e_b64, str):
+                continue
+            try:
+                n = int.from_bytes(_b64url_decode(n_b64), "big")
+                e = int.from_bytes(_b64url_decode(e_b64), "big")
+                parsed[kid] = _PureRSAPublicKey(n, e)
+            except ValueError:
+                continue
+        self._keys = parsed
+        self._fetched_at = time.time()
+
+    def __call__(self, kid: str) -> Any:
+        with self._lock:
+            now = time.time()
+            if kid not in self._keys or now - self._fetched_at >= self.ttl_seconds:
+                self._refresh()
+            if kid not in self._keys:
+                raise InputError("Unknown OIDC signing key ID")
+            return self._keys[kid]
+
+
+_DEFAULT_JWKS_RESOLVER = GitHubOIDCJWKSResolver()
+
+
 def verify_oidc_jwt(token: str, *, expected_audience: str,
-                    expected_issuer: str = "https://token.actions.githubusercontent.com",
+                    expected_issuer: str = GITHUB_OIDC_ISSUER,
                     key_resolver: Callable[[str], Any] | None = None,
                     now: int | None = None) -> dict[str, Any]:
-    """Verify a GitHub Actions OIDC JWT signature (when key_resolver provided) and claims."""
+    """Verify a GitHub Actions OIDC JWT signature (mandatory RS256) and claims."""
     if not token or token.count(".") != 2 or "\n" in token or "\r" in token:
         raise InputError("Malformed OIDC bearer token")
     header_b64, payload_b64, sig_b64 = token.split(".")
@@ -166,21 +316,17 @@ def verify_oidc_jwt(token: str, *, expected_audience: str,
         raise InputError("Invalid OIDC token encoding") from exc
     if not isinstance(header, dict) or not isinstance(claims, dict):
         raise InputError("Invalid OIDC token structure")
-    if key_resolver is not None:
-        if header.get("alg") != "RS256":
-            raise InputError("Unsupported OIDC signing algorithm")
-        kid = header.get("kid")
-        if not isinstance(kid, str) or not kid:
-            raise InputError("Missing OIDC key ID")
-        pub_key = key_resolver(kid)
-        from cryptography.exceptions import InvalidSignature
-        from cryptography.hazmat.primitives import hashes
-        from cryptography.hazmat.primitives.asymmetric import padding
-        try:
-            pub_key.verify(signature, f"{header_b64}.{payload_b64}".encode("ascii"),
-                           padding.PKCS1v15(), hashes.SHA256())
-        except InvalidSignature as exc:
-            raise InputError("Invalid OIDC token signature") from exc
+    if header.get("alg") != "RS256":
+        raise InputError("Unsupported OIDC signing algorithm")
+    kid = header.get("kid")
+    if not isinstance(kid, str) or not kid:
+        raise InputError("Missing OIDC key ID")
+    resolver = key_resolver if key_resolver is not None else _DEFAULT_JWKS_RESOLVER
+    pub_key = resolver(kid)
+    if pub_key is None:
+        raise InputError("OIDC signing key unavailable")
+    _verify_rs256(pub_key, signature, f"{header_b64}.{payload_b64}".encode("ascii"))
+
     current = int(time.time()) if now is None else now
     if claims.get("iss") != expected_issuer:
         raise InputError("Unexpected OIDC issuer")
@@ -188,8 +334,14 @@ def verify_oidc_jwt(token: str, *, expected_audience: str,
     if aud != expected_audience and not (isinstance(aud, list) and expected_audience in aud):
         raise InputError("Unexpected OIDC audience")
     exp = claims.get("exp")
-    if not isinstance(exp, int) or exp <= current:
+    if not isinstance(exp, int) or isinstance(exp, bool) or exp <= current:
         raise InputError("Expired OIDC token")
+    iat = claims.get("iat")
+    if isinstance(iat, int) and not isinstance(iat, bool) and iat > current + 60:
+        raise InputError("OIDC token issued in the future")
+    nbf = claims.get("nbf")
+    if isinstance(nbf, int) and not isinstance(nbf, bool) and nbf > current + 60:
+        raise InputError("OIDC token not yet valid")
     return claims
 
 

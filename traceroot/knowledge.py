@@ -3,13 +3,120 @@
 from __future__ import annotations
 
 import json
+import os
 import time
+import urllib.error
+import urllib.request
 import uuid
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping, Protocol
 
 from .core import ConflictError, InputError, _connect, _digest, record_audit_event, redact
+from .github import Response, _NoRedirect
+
+
+MAX_MODEL_RESPONSE_BYTES = 250_000
+
+
+class ModelTransport(Protocol):
+    def post_json(self, url: str, headers: Mapping[str, str], payload: dict[str, Any],
+                  timeout: int = 20) -> Response: ...
+
+
+class UrlModelTransport:
+    def __init__(self) -> None:
+        self._opener = urllib.request.build_opener(_NoRedirect)
+
+    def post_json(self, url: str, headers: Mapping[str, str], payload: dict[str, Any],
+                  timeout: int = 20) -> Response:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json", **dict(headers)},
+        )
+        try:
+            with self._opener.open(req, timeout=timeout) as resp:
+                raw = resp.read(MAX_MODEL_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_MODEL_RESPONSE_BYTES:
+                    raise InputError("Model response exceeds size limit")
+                return Response(resp.status, raw, dict(resp.headers))
+        except urllib.error.HTTPError as exc:
+            return Response(exc.code, b"", dict(exc.headers))
+        except urllib.error.URLError as exc:
+            raise InputError("Model provider request failed") from exc
+
+
+class GeminiModelAdapter:
+    """Bounded Gemini generateContent adapter returning structured hypothesis JSON."""
+
+    def __init__(self, api_key: str, model: str = "gemini-2.5-flash",
+                 transport: ModelTransport | None = None) -> None:
+        if not api_key or "\n" in api_key or "\r" in api_key:
+            raise InputError("Gemini API key is required")
+        self.api_key = api_key
+        self.model = model
+        self._transport = transport or UrlModelTransport()
+
+    def __call__(self, redacted_prompt: str) -> dict[str, Any]:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
+        resp = self._transport.post_json(
+            url,
+            {"x-goog-api-key": self.api_key},
+            {
+                "contents": [{"parts": [{"text": redacted_prompt}]}],
+                "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
+            },
+        )
+        if resp.status != 200:
+            raise InputError(f"Gemini API returned HTTP {resp.status}")
+        data = json.loads(resp.body)
+        text = data["candidates"][0]["content"]["parts"][0]["text"]
+        return json.loads(text)
+
+
+class OpenAIModelAdapter:
+    """Bounded OpenAI Chat Completions adapter returning structured hypothesis JSON."""
+
+    def __init__(self, api_key: str, model: str = "gpt-4o-mini",
+                 transport: ModelTransport | None = None) -> None:
+        if not api_key or "\n" in api_key or "\r" in api_key:
+            raise InputError("OpenAI API key is required")
+        self.api_key = api_key
+        self.model = model
+        self._transport = transport or UrlModelTransport()
+
+    def __call__(self, redacted_prompt: str) -> dict[str, Any]:
+        resp = self._transport.post_json(
+            "https://api.openai.com/v1/chat/completions",
+            {"Authorization": f"Bearer {self.api_key}"},
+            {
+                "model": self.model,
+                "temperature": 0.0,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": "Return JSON hypotheses only; cite redacted evidence only."},
+                    {"role": "user", "content": redacted_prompt},
+                ],
+            },
+        )
+        if resp.status != 200:
+            raise InputError(f"OpenAI API returned HTTP {resp.status}")
+        data = json.loads(resp.body)
+        text = data["choices"][0]["message"]["content"]
+        return json.loads(text)
+
+
+def configured_model_adapter(transport: ModelTransport | None = None) -> Callable[[str], dict[str, Any]]:
+    provider = os.environ.get("TRACEROOT_MODEL_PROVIDER", "").lower()
+    api_key = os.environ.get("TRACEROOT_MODEL_API_KEY", "")
+    model_name = os.environ.get("TRACEROOT_MODEL_NAME", "")
+    if provider == "gemini":
+        return GeminiModelAdapter(api_key, model=model_name or "gemini-2.5-flash", transport=transport)
+    if provider == "openai":
+        return OpenAIModelAdapter(api_key, model=model_name or "gpt-4o-mini", transport=transport)
+    raise InputError("Unsupported or unconfigured TRACEROOT_MODEL_PROVIDER")
 
 
 ALLOWED_MODEL_TOOLS = frozenset({"get_redacted_observation", "get_baseline_summary", "get_cited_lines"})

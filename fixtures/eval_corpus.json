@@ -1,0 +1,173 @@
+[
+  {
+    "family_id": "fam-001-push-dep-regression",
+    "mechanism": "IMPORT_OR_INSTALL",
+    "mechanistic_link_confirmed": true,
+    "expected": {
+      "failed_job_name": "test-python",
+      "baseline_job_id": 1001,
+      "expect_abstention": false
+    },
+    "ancestry_map": {
+      "sha-100->sha-101": {"status": "BEHIND", "behind_by": 1}
+    },
+    "candidate_attempts": [
+      {
+        "repository_id": 10,
+        "github_run_id": 100,
+        "attempt_number": 1,
+        "conclusion": "success",
+        "workflow_id": 1,
+        "event_type": "push",
+        "branch": "main",
+        "head_sha": "sha-100",
+        "completed_at_epoch": 1000,
+        "jobs": [
+          {
+            "github_job_id": 1001,
+            "name": "test-python",
+            "conclusion": "success",
+            "log": "",
+            "checkout_status": "INSTRUMENTED_CHECKOUT",
+            "checked_out_sha": "sha-100",
+            "environment": {"runtime": "py3.12", "dependencies": "pkg==1.0", "source": "sha-100"}
+          }
+        ]
+      }
+    ],
+    "failing_attempt": {
+      "repository_id": 10,
+      "github_run_id": 101,
+      "attempt_number": 1,
+      "conclusion": "failure",
+      "workflow_id": 1,
+      "event_type": "push",
+      "branch": "main",
+      "head_sha": "sha-101",
+      "completed_at_epoch": 2000,
+      "jobs": [
+        {
+          "github_job_id": 1002,
+          "name": "test-python",
+          "conclusion": "failure",
+          "log": "Traceback (most recent call last):\n  File \"app.py\", line 3, in <module>\nImportError: cannot import name 'x'\nFAILED tests/test_app.py::test_import - ImportError\n",
+          "checkout_status": "INSTRUMENTED_CHECKOUT",
+          "checked_out_sha": "sha-101",
+          "environment": {"runtime": "py3.12", "dependencies": "pkg==2.0", "source": "sha-101"}
+        }
+      ]
+    }
+  },
+  {
+    "family_id": "fam-002-pr-merge-abstain",
+    "mechanism": "TEST_ASSERTION",
+    "mechanistic_link_confirmed": false,
+    "expected": {
+      "failed_job_name": "test-python",
+      "baseline_job_id": null,
+      "expect_abstention": true
+    },
+    "ancestry_map": {},
+    "candidate_attempts": [
+      {
+        "repository_id": 10,
+        "github_run_id": 200,
+        "attempt_number": 1,
+        "conclusion": "success",
+        "workflow_id": 1,
+        "event_type": "pull_request",
+        "branch": "feature-a",
+        "head_sha": "sha-200",
+        "completed_at_epoch": 1000,
+        "jobs": [
+          {
+            "github_job_id": 2001,
+            "name": "test-python",
+            "conclusion": "success",
+            "log": "",
+            "checkout_status": "EVENT_SHA_ONLY",
+            "checked_out_sha": "sha-200"
+          }
+        ]
+      }
+    ],
+    "failing_attempt": {
+      "repository_id": 10,
+      "github_run_id": 201,
+      "attempt_number": 1,
+      "conclusion": "failure",
+      "workflow_id": 1,
+      "event_type": "pull_request",
+      "branch": "feature-a",
+      "head_sha": "sha-201",
+      "completed_at_epoch": 2000,
+      "jobs": [
+        {
+          "github_job_id": 2002,
+          "name": "test-python",
+          "conclusion": "failure",
+          "log": "FAILED tests/test_pr.py::test_behavior - AssertionError\n",
+          "checkout_status": "EVENT_SHA_ONLY",
+          "checked_out_sha": "sha-201"
+        }
+      ]
+    }
+  },
+  {
+    "family_id": "fam-003-same-sha-flaky",
+    "mechanism": "TEST_ASSERTION",
+    "mechanistic_link_confirmed": true,
+    "expected": {
+      "failed_job_name": "test-python",
+      "baseline_job_id": null,
+      "expect_abstention": true
+    },
+    "ancestry_map": {},
+    "candidate_attempts": [
+      {
+        "repository_id": 10,
+        "github_run_id": 300,
+        "attempt_number": 1,
+        "conclusion": "success",
+        "workflow_id": 1,
+        "event_type": "push",
+        "branch": "main",
+        "head_sha": "sha-300",
+        "completed_at_epoch": 1000,
+        "jobs": [
+          {
+            "github_job_id": 3001,
+            "name": "test-python",
+            "conclusion": "success",
+            "log": "",
+            "checkout_status": "INSTRUMENTED_CHECKOUT",
+            "checked_out_sha": "sha-300",
+            "environment": {"source": "sha-300", "tests": "ok"}
+          }
+        ]
+      }
+    ],
+    "failing_attempt": {
+      "repository_id": 10,
+      "github_run_id": 300,
+      "attempt_number": 2,
+      "conclusion": "failure",
+      "workflow_id": 1,
+      "event_type": "push",
+      "branch": "main",
+      "head_sha": "sha-300",
+      "completed_at_epoch": 2000,
+      "jobs": [
+        {
+          "github_job_id": 3002,
+          "name": "test-python",
+          "conclusion": "failure",
+          "log": "FAILED tests/test_flaky.py::test_race - TimeoutError\n",
+          "checkout_status": "INSTRUMENTED_CHECKOUT",
+          "checked_out_sha": "sha-300",
+          "environment": {"source": "sha-300", "tests": "fail"}
+        }
+      ]
+    }
+  }
+]

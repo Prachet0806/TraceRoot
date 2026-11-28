@@ -70,6 +70,21 @@ def redact(value: str) -> str:
     return result
 
 
+def redact_structure(value: Any, *, _depth: int = 0) -> Any:
+    """Recursively redact nested structured metadata (dicts, lists, strings)."""
+    if _depth > 20:
+        raise InputError("Structured metadata exceeds nesting limit")
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {redact(str(k)): redact_structure(v, _depth=_depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_structure(item, _depth=_depth + 1) for item in value]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return redact(str(value))
+
+
 def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -562,7 +577,7 @@ def ingest_fixture(db_path: str | Path, fixture: dict[str, Any], *,
                 "EVENT_SHA_ONLY" if head_sha else "UNKNOWN"),
             "runner_name": redact(raw_job["runner_name"])[:200] if isinstance(raw_job.get("runner_name"), str) else None,
             "completed_at_epoch": raw_job.get("completed_at_epoch") if isinstance(raw_job.get("completed_at_epoch"), int) else completed_at_epoch,
-            "environment_json": json.dumps(raw_job["environment"], sort_keys=True) if isinstance(raw_job.get("environment"), dict) else None,
+            "environment_json": json.dumps(redact_structure(raw_job["environment"]), sort_keys=True) if isinstance(raw_job.get("environment"), dict) else None,
         }
         prepared.append((github_job_id, name, job_conclusion, canonical, _digest(canonical),
                          _observations(canonical), job_meta))

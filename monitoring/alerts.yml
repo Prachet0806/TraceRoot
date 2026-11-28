@@ -1,0 +1,77 @@
+groups:
+  - name: traceroot
+    rules:
+      # ── Availability ─────────────────────────────────────────────────────────
+      - alert: TraceRootDown
+        expr: up{job="traceroot"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "TraceRoot service is down"
+          description: "The TraceRoot webhook/API process has not been reachable for 2 minutes."
+
+      - alert: TraceRootHealthzFailing
+        expr: probe_success{job="traceroot-healthz"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "TraceRoot /healthz returning non-200"
+          description: "The /healthz endpoint has been failing for 2 minutes."
+
+      # ── Work Queue ───────────────────────────────────────────────────────────
+      - alert: WorkQueueLag
+        # Requires the alert_check.py output to be scraped as a gauge.
+        # Alternatively wire to a custom metric pushed from alert_check.py.
+        expr: traceroot_work_queue_stale_items > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Work queue items are stale"
+          description: "{{ $value }} work items have been in PENDING/IN_PROGRESS for more than 15 minutes."
+
+      - alert: WorkQueueBacklogHigh
+        expr: traceroot_work_queue_pending_total > 500
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Work queue backlog is high"
+          description: "More than 500 items are queued. Processing may be overwhelmed."
+
+      # ── Evidence & Model Budget ───────────────────────────────────────────────
+      - alert: EvidenceDeletionErrors
+        expr: increase(traceroot_evidence_deletion_errors_total[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Evidence deletion errors in the last hour"
+          description: "{{ $value }} evidence deletion errors detected. Check storage and permissions."
+
+      - alert: ModelBudgetExhausted
+        expr: traceroot_model_budget_exhausted_total > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Model invocation budget exhausted"
+          description: "The LLM budget cap has been hit. AI-assisted analysis will be skipped until reset."
+
+      # ── Security ─────────────────────────────────────────────────────────────
+      - alert: InstallationRevocationSpike
+        expr: increase(traceroot_installation_revocations_total[1h]) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "Unusual number of GitHub App installation revocations"
+          description: "{{ $value }} installations revoked in the last hour. Investigate for compromise."
+
+      - alert: OIDCVerificationFailureSpike
+        expr: increase(traceroot_oidc_verification_failures_total[5m]) > 10
+        labels:
+          severity: warning
+        annotations:
+          summary: "High rate of OIDC verification failures"
+          description: "More than 10 OIDC failures in 5 minutes. Could indicate key rotation or an attack."

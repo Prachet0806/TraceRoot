@@ -165,33 +165,49 @@ def work_once(db_path: str | Path, token: str,
 def reconcile_repository(db_path: str | Path, owner: str, repo: str, token: str, *,
                          repository_id: int | None = None,
                          client_factory: Callable[[str], Any] = GitHubClient,
-                         per_page: int = 30) -> dict[str, Any]:
-    """Cursor-based reconciliation discovering missed completed runs and queueing missing attempts."""
+                         per_page: int = 30,
+                         max_pages: int = 10) -> dict[str, Any]:
+    """Bounded paginated reconciliation discovering missed completed runs and queueing missing attempts."""
     if not token:
         raise InputError("GitHub token is required for reconciliation")
+    if per_page < 1 or per_page > 100 or max_pages < 1:
+        raise InputError("Invalid pagination bounds")
     client = client_factory(token)
-    runs = client.list_completed_runs(owner, repo, per_page=per_page)
+    scanned = 0
     queued = 0
     already_present = 0
+    pages_scanned = 0
+    truncated = False
     now = int(time.time())
     with closing(_connect(db_path)) as conn, conn:
-        for run in runs:
-            run_id = run.get("id")
-            attempt = run.get("run_attempt", 1)
-            repo_id = repository_id or run.get("repository", {}).get("id")
-            if not isinstance(run_id, int) or not isinstance(attempt, int) or not isinstance(repo_id, int):
-                continue
-            exists = conn.execute("""SELECT 1 FROM run_attempt
-                WHERE repository_id=? AND github_run_id=? AND attempt_number=?""",
-                (repo_id, run_id, attempt)).fetchone()
-            if exists:
-                already_present += 1
-                continue
-            cur = conn.execute("""INSERT OR IGNORE INTO work_item
-                (id,repository_id,github_run_id,attempt_number,owner,repo,status,not_before,command_kind)
-                VALUES (?,?,?,?,?,?,?,?,'RECONCILE_ATTEMPT')""",
-                (str(uuid.uuid4()), repo_id, run_id, attempt, owner, repo, "PENDING", now))
-            if cur.rowcount:
-                queued += 1
-    return {"status": "RECONCILED", "scanned": len(runs), "queued": queued,
-            "already_present": already_present}
+        for page in range(1, max_pages + 1):
+            runs = client.list_completed_runs(owner, repo, per_page=per_page, page=page)
+            pages_scanned += 1
+            if not runs:
+                break
+            for run in runs:
+                scanned += 1
+                run_id = run.get("id")
+                attempt = run.get("run_attempt", 1)
+                repo_id = repository_id or run.get("repository", {}).get("id")
+                if not isinstance(run_id, int) or not isinstance(attempt, int) or not isinstance(repo_id, int):
+                    continue
+                exists = conn.execute("""SELECT 1 FROM run_attempt
+                    WHERE repository_id=? AND github_run_id=? AND attempt_number=?""",
+                    (repo_id, run_id, attempt)).fetchone()
+                if exists:
+                    already_present += 1
+                    continue
+                cur = conn.execute("""INSERT OR IGNORE INTO work_item
+                    (id,repository_id,github_run_id,attempt_number,owner,repo,status,not_before,command_kind)
+                    VALUES (?,?,?,?,?,?,?,?,'RECONCILE_ATTEMPT')""",
+                    (str(uuid.uuid4()), repo_id, run_id, attempt, owner, repo, "PENDING", now))
+                if cur.rowcount:
+                    queued += 1
+            if len(runs) < per_page:
+                break
+            if page == max_pages:
+                truncated = True
+    return {"status": "RECONCILED", "scanned": scanned, "queued": queued,
+            "already_present": already_present, "pages_scanned": pages_scanned,
+            "truncated": truncated}

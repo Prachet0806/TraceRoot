@@ -1,0 +1,15 @@
+# TraceRoot implementation status
+
+**Updated:** 28 November 2026  
+**Target:** [v1.2 plan](TraceRoot-Engineering-Plan-v1.2.md)  
+**Qualification policy:** Local unit and integration fixture tests cover all v1.2 subsystems; live GitHub App installation, OIDC JWKS endpoint, and hosted deployment qualification still require a live repository and deployment environment.
+
+| Area | Current code | Remaining for live/hosted qualification |
+|---|---|---|
+| GitHub collection | Attempt-specific jobs, bounded log download, webhook HMAC, durable local work queue, App JWT and installation-token rotation, cursor-based reconciliation (`reconcile_repository`), rate-limit backoff (`RateLimitError`), installation revocation handling, and full run/job metadata | Live GitHub App installation and production webhook traffic |
+| Evidence | Extended pattern redaction (`patterns-2`), canonical text/hash, `evidence_span`, `LocalEvidenceStore` object storage abstraction, OIDC job-authenticated submission (`submit_job_evidence`), XXE-safe bounded JUnit XML parser (`parse_junit_xml`), unified `get_test_outcomes` read contract, checkout attestation (`INSTRUMENTED_CHECKOUT`/`JOB_REPORTED`/`UNKNOWN`), tombstone and full derivative/snapshot invalidation | Live GitHub OIDC JWKS signature fixture and hosted object storage |
+| Diagnosis | Python/pytest observations, within-job fingerprints, `RunAnalysis` monotonic stage/wait/outcome state machine, `CorrelatedGroup` split lineage, immutable `AnalysisSnapshot` and revision publication, Publication Rule v0 claim-verification engine (`verify_claims`, confound/alternative enumeration, lineage-root independence) | Counterexample corpus review before enabling `STRONGLY_SUPPORTED` |
+| Comparison | Conservative push/same-branch `decide_baseline`, `evaluate_domain_comparison` (separating declared vs installed dependencies), GitHub `compare_commits` ancestry client, `run_baseline_comparison` persistence and diagnosis integration | Labelled PR/cross-branch corpus before expanding beyond push/same-branch |
+| API | Signed webhook endpoint, OIDC `POST /api/v1/job-evidence`, bearer-token user auth, `READER`/`MAINTAINER`/`TENANT_ADMIN` RBAC with tenant-neutral 404s, cursor pagination, idempotency keys, and full minimal API routes in `traceroot/server.py` | External OAuth/GitHub user session exchange and TLS reverse proxy deployment |
+| Knowledge and AI | `Issue` and `IssueClusterMapping` (`CANDIDATE`/`CONFIRMED`/`REJECTED`) review workflow; bounded `ModelGateway` (`invoke_bounded_model`) with tenant opt-in gate, redaction, read-only tool allowlist, and budget reservation/settlement | Live LLM provider configuration and paired evaluation gate |
+| Delivery | Full CLI (`reconcile`, `run-comparison`, `publish-revision`, `register-repo`, `grant-role`, `create-token`, `set-policy`, `create-issue`, `review-issue`, `delete-evidence`, `report`) and HTTP API server with `/healthz` and inert Markdown/JSON rendering | Production deployment, alerting, and backup restore drill |

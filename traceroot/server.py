@@ -19,7 +19,7 @@ from typing import Any
 from .core import (ConflictError, InputError, _connect, delete_evidence,
                    get_cited_lines, get_report, markdown_report, record_audit_event, redact)
 from .evidence import submit_job_evidence
-from .pipeline import create_analysis_revision
+from .pipeline import create_analysis_operation_atomic
 from .webhook import MAX_WEBHOOK_BYTES, accept_webhook
 
 
@@ -57,7 +57,8 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
                           port: int = 8080, operator_token: str = "",
                           allowed_repository_ids: frozenset[int] = frozenset(),
                           oidc_audience: str = "traceroot",
-                          oidc_key_resolver: Any = None) -> ThreadingHTTPServer:
+                          oidc_key_resolver: Any = None,
+                          oauth_client: Any = None) -> ThreadingHTTPServer:
     if not secret:
         raise InputError("Webhook secret is required")
 
@@ -381,6 +382,27 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
                 self._respond(202, result)
                 return
 
+            # POST /api/v1/auth/github/exchange (GitHub OAuth code -> session token + role sync)
+            if self.path == "/api/v1/auth/github/exchange":
+                try:
+                    body = self._read_json_body()
+                except (InputError, ConflictError) as exc:
+                    self._error(400, "INVALID_INPUT", str(exc))
+                    return
+                code = body.get("code")
+                if not isinstance(code, str) or not code:
+                    self._error(400, "INVALID_INPUT", "OAuth code is required")
+                    return
+                from .oauth import GitHubOAuthClient, exchange_oauth_session
+                try:
+                    client = oauth_client or GitHubOAuthClient.from_environment()
+                    session = exchange_oauth_session(db_path, client, code)
+                except InputError as exc:
+                    self._error(401, "UNAUTHENTICATED", str(exc))
+                    return
+                self._respond(200, session)
+                return
+
             user_id = self._authenticate_user()
             if user_id is None:
                 self._error(401, "UNAUTHENTICATED", "Valid bearer token required")
@@ -400,40 +422,22 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
                     self._error(400, "INVALID_INPUT", str(exc))
                     return
                 body_hash = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
-                with closing(_connect(db_path)) as conn:
-                    att = conn.execute("SELECT * FROM run_attempt WHERE attempt_uuid=?", (att_uuid,)).fetchone()
-                    if att is None:
-                        self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
-                        return
-                    authz = self._authorize_repo(user_id, att["repository_id"], "MAINTAINER")
-                    if authz == "NOT_FOUND":
-                        self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
-                        return
-                    if authz == "FORBIDDEN":
-                        self._error(403, "FORBIDDEN", "Maintainer role required")
-                        return
-                    prior = conn.execute("SELECT * FROM analysis_operation WHERE idempotency_key=?",
-                                         (idem_key,)).fetchone()
-                    if prior:
-                        if prior["body_hash"] != body_hash:
-                            self._error(409, "IDEMPOTENCY_CONFLICT", "Idempotency-Key reused with different body")
-                            return
-                        self._respond(200, {"operation_id": prior["id"], "analysis_id": prior["analysis_id"],
-                                            "status_url": f"/api/v1/attempts/{att_uuid}"})
-                        return
-                rev = create_analysis_revision(
-                    db_path, att["repository_id"], att["github_run_id"], att["attempt_number"],
-                    trigger_reason=str(body.get("reason", "MANUAL_REQUEST"))[:64],
-                    analysis_profile=str(body.get("analysis_profile", "DETERMINISTIC"))[:64],
-                )
-                op_id = str(uuid.uuid4())
-                with closing(_connect(db_path)) as conn, conn:
-                    conn.execute("""INSERT INTO analysis_operation VALUES (?,?,?,?,?,?,?,?)""",
-                                 (op_id, idem_key, body_hash, att["repository_id"],
-                                  att["github_run_id"], att["attempt_number"],
-                                  rev["analysis_id"], int(time.time())))
-                self._respond(202, {"operation_id": op_id, "analysis_id": rev["analysis_id"],
-                                    "status_url": f"/api/v1/attempts/{att_uuid}"})
+                try:
+                    status_code, payload = create_analysis_operation_atomic(
+                        db_path, att_uuid, idem_key, body_hash, user_id,
+                        trigger_reason=str(body.get("reason", "MANUAL_REQUEST"))[:64],
+                        analysis_profile=str(body.get("analysis_profile", "DETERMINISTIC"))[:64],
+                    )
+                except InputError:
+                    self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                    return
+                except PermissionError:
+                    self._error(403, "FORBIDDEN", "Maintainer role required")
+                    return
+                except ConflictError as exc:
+                    self._error(409, "IDEMPOTENCY_CONFLICT", str(exc))
+                    return
+                self._respond(status_code, payload)
                 return
 
             # POST /api/v1/diagnoses/{diagnosis_id}/feedback

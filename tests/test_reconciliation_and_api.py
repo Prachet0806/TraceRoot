@@ -22,10 +22,16 @@ class FakeBackfillClient:
         self.token = token
 
     def list_completed_runs(self, owner: str, repo: str, *, per_page: int = 30, page: int = 1) -> list[dict]:
-        return [
-            {"id": 7001, "run_attempt": 1, "repository": {"id": 42}},
-            {"id": 7002, "run_attempt": 1, "repository": {"id": 42}},
-        ]
+        if page == 1:
+            return [
+                {"id": 7001, "run_attempt": 1, "repository": {"id": 42}},
+                {"id": 7002, "run_attempt": 1, "repository": {"id": 42}},
+            ]
+        if page == 2:
+            return [
+                {"id": 7003, "run_attempt": 1, "repository": {"id": 42}},
+            ]
+        return []
 
 
 class RateLimitClient:
@@ -54,8 +60,11 @@ class ReconciliationAndApiTests(unittest.TestCase):
 
     def test_reconcile_rate_limit_and_revocation(self) -> None:
         register_repository(self.db, 42, "acme", "widget", installation_id="99")
-        res = reconcile_repository(self.db, "acme", "widget", "tok", client_factory=FakeBackfillClient)
-        self.assertEqual(res["queued"], 2)
+        res = reconcile_repository(self.db, "acme", "widget", "tok",
+                                   client_factory=FakeBackfillClient, per_page=2, max_pages=5)
+        self.assertEqual(res["pages_scanned"], 2)
+        self.assertEqual(res["queued"], 3)
+        self.assertFalse(res["truncated"])
 
         rl = work_once(self.db, "tok", client_factory=RateLimitClient)
         self.assertEqual(rl["status"], "RATE_LIMITED")

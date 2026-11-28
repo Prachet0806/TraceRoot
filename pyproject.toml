@@ -9,6 +9,13 @@ description = "Evidence-first CI failure analysis prototype"
 requires-python = ">=3.12"
 dependencies = ["cryptography>=43"]
 
+[project.optional-dependencies]
+# Install these for the production server (docker image, serve-webhooks command)
+serve = [
+    "cryptography>=43",
+    "psycopg[binary]>=3.1",
+]
+
 [project.scripts]
 traceroot = "traceroot.cli:main"
 
