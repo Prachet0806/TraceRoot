@@ -106,7 +106,8 @@ def create_analysis_operation_atomic(db_path: str | Path, attempt_uuid: str,
                 raise InputError("RESOURCE_NOT_FOUND")
             role_row = conn.execute("""SELECT u.role FROM user_role u
                 JOIN repository r ON r.id=u.repository_id
-                WHERE u.github_user_id=? AND r.github_repo_id=?""",
+                WHERE u.github_user_id=? AND r.github_repo_id=?
+                AND r.installation_status='ACTIVE'""",
                 (user_id, att["repository_id"])).fetchone()
             if role_row is None:
                 raise InputError("RESOURCE_NOT_FOUND")
@@ -116,7 +117,9 @@ def create_analysis_operation_atomic(db_path: str | Path, attempt_uuid: str,
             prior = conn.execute("SELECT * FROM analysis_operation WHERE idempotency_key=?",
                                  (idempotency_key,)).fetchone()
             if prior is not None:
-                if prior["body_hash"] != body_hash:
+                if (prior["body_hash"] != body_hash or
+                        (prior["repository_id"], prior["github_run_id"], prior["attempt_number"]) !=
+                        (att["repository_id"], att["github_run_id"], att["attempt_number"])):
                     raise ConflictError("Idempotency-Key reused with different body")
                 conn.commit()
                 return 200, {"operation_id": prior["id"], "analysis_id": prior["analysis_id"],

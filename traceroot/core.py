@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import uuid
@@ -139,6 +140,8 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition
 
 
 def _connect(db_path: str | Path) -> sqlite3.Connection:
+    if os.environ.get("TRACEROOT_DATABASE_URL"):
+        raise InputError("The application supports SQLite only; PostgreSQL migrations are schema-only")
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")

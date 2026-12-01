@@ -1,0 +1,14 @@
+[
+  {"name":"allowed_workflow","expected":"QUEUED"},
+  {"name":"other_workflow","workflow_id":8,"expected":"IGNORED_WORKFLOW"},
+  {"name":"zero_workflow","workflow_id":0,"expected":"IGNORED_WORKFLOW"},
+  {"name":"string_workflow","workflow_id":"7","expected":"IGNORED_WORKFLOW"},
+  {"name":"missing_workflow","omit_workflow_id":true,"expected":"INVALID"},
+  {"name":"unknown_repository","repository_id":43,"expected":"IGNORED_REPOSITORY"},
+  {"name":"wrong_owner","owner":"other","expected":"IGNORED_REPOSITORY"},
+  {"name":"wrong_name","repo":"other","expected":"IGNORED_REPOSITORY"},
+  {"name":"incomplete_action","action":"requested","expected":"IGNORED_ACTION"},
+  {"name":"other_event","event":"workflow_job","expected":"IGNORED_EVENT"},
+  {"name":"bad_repository_id","repository_id":-1,"expected":"INVALID"},
+  {"name":"bad_signature","bad_signature":true,"expected":"INVALID"}
+]

@@ -61,6 +61,8 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
                           oauth_client: Any = None) -> ThreadingHTTPServer:
     if not secret:
         raise InputError("Webhook secret is required")
+    with closing(_connect(db_path)):
+        pass
 
     class Handler(BaseHTTPRequestHandler):
         def _authenticate_user(self) -> int | None:
@@ -85,7 +87,8 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
             with closing(_connect(db_path)) as conn:
                 row = conn.execute("""SELECT u.role FROM user_role u
                     JOIN repository r ON r.id=u.repository_id
-                    WHERE u.github_user_id=? AND r.github_repo_id=?""",
+                    WHERE u.github_user_id=? AND r.github_repo_id=?
+                    AND r.installation_status='ACTIVE'""",
                     (user_id, github_repo_id)).fetchone()
                 if row is None:
                     return "NOT_FOUND"
@@ -129,6 +132,13 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
                 if repository_id not in allowed_repository_ids:
                     self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
                     return
+                with closing(_connect(db_path)) as conn:
+                    active = conn.execute("""SELECT 1 FROM repository
+                        WHERE github_repo_id=? AND installation_status='ACTIVE'""",
+                        (repository_id,)).fetchone()
+                if active is None:
+                    self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
+                    return
                 try:
                     report = get_report(db_path, repository_id, run_id, attempt)
                 except InputError:
@@ -158,7 +168,8 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
                 with closing(_connect(db_path)) as conn:
                     rows = conn.execute("""SELECT r.id, r.github_repo_id, r.owner, r.name, r.installation_status, r.created_at, u.role
                         FROM repository r JOIN user_role u ON u.repository_id=r.id
-                        WHERE u.github_user_id=? AND (r.created_at > ? OR (r.created_at = ? AND r.id > ?))
+                        WHERE u.github_user_id=? AND r.installation_status='ACTIVE'
+                        AND (r.created_at > ? OR (r.created_at = ? AND r.id > ?))
                         ORDER BY r.created_at ASC, r.id ASC LIMIT ?""",
                         (user_id, c_time, c_time, c_id, limit + 1)).fetchall()
                 items = [{"repository_id": r["id"], "github_repo_id": r["github_repo_id"],
@@ -176,7 +187,8 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
                 with closing(_connect(db_path)) as conn:
                     repo = conn.execute("""SELECT r.github_repo_id FROM repository r
                         JOIN user_role u ON u.repository_id=r.id
-                        WHERE r.id=? AND u.github_user_id=?""", (repo_uuid, user_id)).fetchone()
+                        WHERE r.id=? AND u.github_user_id=?
+                        AND r.installation_status='ACTIVE'""", (repo_uuid, user_id)).fetchone()
                     if repo is None:
                         self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")
                         return
@@ -206,6 +218,7 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
                         JOIN repository r ON r.github_repo_id=a.repository_id
                         JOIN user_role u ON u.repository_id=r.id
                         WHERE a.github_run_id=? AND u.github_user_id=?
+                        AND r.installation_status='ACTIVE'
                         ORDER BY a.attempt_number DESC""", (run_id, user_id)).fetchall()
                 if not rows:
                     self._error(404, "RESOURCE_NOT_FOUND", "Resource not found")

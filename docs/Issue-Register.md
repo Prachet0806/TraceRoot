@@ -1,10 +1,14 @@
 # TraceRoot design issue register
 
 **Date:** 27 November 2026  
-**Source:** [v1.1 plan review](../TraceRoot-Plan-Review.md) and the subsequent critical review of both documents  
+**Source:** Historical review of the superseded v1.1 plan; open proof and decisions are maintained here.
 **Status key:** `SPECIFIED_UNTESTED` = contract and acceptance case written, no implementation proof; `LOCAL_PROTOTYPE` = part of the behavior passes local fixture tests but live proof remains; `LIVE_PROOF_OPEN` = GitHub/provider experiment required; `DEFERRED` = outside current slice; `DECISION_OPEN` = owning ADR or threshold not confirmed. No row is marked closed merely because prose was added.
 
-The original requirement is identified by its v1.1 section. “Acceptance” is the proof required to close the issue; a linked specification is not itself that proof.
+This register preserves the 27 November design-review status. For current
+implementation and local verification, use the
+[implementation status](../IMPLEMENTATION_STATUS.md).
+
+Section numbers identify the original requirement. “Acceptance” is the proof required to close the issue; a linked specification is not itself that proof.
 
 ## Architectural correctness and P0 blockers
 
@@ -34,7 +38,7 @@ The original requirement is identified by its v1.1 section. “Acceptance” is 
 |---|---|---|---|---|
 | TR-13 | §10.1–10.3 score used unavailable Tier 1 fields; event/branch rules vague | [Comparison: versioned result chain and algorithm](04-comparison.md#deterministic-selection-algorithm) uses Tier 0 shortlist, explicit push policy and per-domain comparability | Labelled candidate corpus covers unknown ancestry, matrix mismatch and missing installed deps | `SPECIFIED_UNTESTED`; PR/cross-branch policy deferred |
 | TR-14 | §6.3 success-set compression → two test-history representations leak to callers | [Domain: unified test-outcome read](01-domain-database.md#unified-test-outcome-read-contract) hides physical storage and preserves UNKNOWN | Truncated report never converts absent test to pass/skip | `SPECIFIED_UNTESTED`; actual parser capability matrix open |
-| TR-15 | §2.1, §6.4 “pyproject lockfile” → declaration and installed state confused | [Comparison](04-comparison.md#deterministic-selection-algorithm) distinguishes declared/installed values; [v1.1 §6.4](../TraceRoot-Engineering-Plan-v1.1.md) retains provenance requirement | Matching `pyproject.toml` with no install report yields installed state UNKNOWN | `SPECIFIED_UNTESTED`; exact package-file allowlist open |
+| TR-15 | §2.1, §6.4 “pyproject lockfile” → declaration and installed state confused | [Comparison](04-comparison.md#deterministic-selection-algorithm) distinguishes declared/installed values and retains provenance | Matching `pyproject.toml` with no install report yields installed state UNKNOWN | `SPECIFIED_UNTESTED`; exact package-file allowlist open |
 | TR-16 | §17 small ambiguous cohort and correlated trials → overconfident gate | [Evaluation: corpus, procedure and gates](07-evaluation.md#corpus-and-labels) uses incident families, paired counts and frozen protocol | Dated protocol and held-out table show denominators/intervals; no reused held-out set after tuning | `DECISION_OPEN`; corpus and numeric cost/latency/abstention thresholds open |
 | TR-17 | §8.10 regression window → incomplete diff and PR merge ancestry misread | [Comparison: pilot policy](04-comparison.md#pilot-eligibility-policy) limits P1 to push/same branch and records missing context | PR merge with advancing head cannot pass universal strict-merge-SHA ancestry gate | `SPECIFIED_UNTESTED`; PR policy requires separate experiment |
 

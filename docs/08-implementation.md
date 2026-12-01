@@ -1,6 +1,8 @@
 # 08 — Implementation sequence and acceptance
 
-**Status:** Delivery sequence specified. A local fixture-driven P0 prototype now exists; no live GitHub integration or deployment environment has been qualified.
+**Status:** Delivery sequence specified. The local Docker smoke passed; live
+GitHub integration and hosted deployment are not qualified. See the
+[current status](../IMPLEMENTATION_STATUS.md).
 
 ## Start with a thin result
 
@@ -20,7 +22,7 @@ Run a small user study after M2: ask developers to locate the failing step and e
 
 ## Critical path and estimates
 
-The v1.1 estimate of 62–92 implementation days plus 25–40 annotation days is a lower-bound labor forecast for its larger scope, not a delivery date for this sequence. M0–M4 have unresolved GitHub integration and corpus risks, so assign time ranges only after the fixture repository and live OIDC/checkout experiments. Track planned versus actual effort by milestone, including rework, security qualification, evaluation and deployment. Annotation begins with M0 and runs alongside engineering; it is not added blindly to calendar duration.
+Estimate effort by milestone after the fixture repository and live OIDC/checkout experiments. Track integration, rework, security qualification, evaluation and deployment separately from annotation; do not present labor estimates as calendar duration.
 
 ## Dependency rules
 

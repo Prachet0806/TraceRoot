@@ -2,8 +2,7 @@
 
 **Date:** 27 November 2026  
 **Status:** Focused implementation plan; P0 contracts are drafted, GitHub integration experiments remain open  
-**Predecessor:** [v1.1 detailed blueprint](TraceRoot-Engineering-Plan-v1.1.md)  
-**Review and closure:** [Design review](TraceRoot-Plan-Review.md) · [Issue register](docs/Issue-Register.md)
+**Design issues and proof:** [Issue register](docs/Issue-Register.md)
 
 ## Product hypothesis
 
@@ -33,9 +32,9 @@ JUnit history is conditional on the job-authenticated direct-submission protocol
 
 ## Authority and unresolved baseline
 
-The TraceRoot v1.4 architecture record was not present in this workspace. The v1.1 “locked” ADR list is a secondary description, not an independently verified source. Changes proposed to ADR-024 (queue/outbox), ADR-025 (delivery), and ADR-028 (strong causal support) remain pending comparison with that record. If the record conflicts, resolve the conflict in an ADR before implementing the affected feature.
+The TraceRoot v1.4 architecture record was not present in this workspace. Changes proposed to ADR-024 (queue/outbox), ADR-025 (delivery), and ADR-028 (strong causal support) remain pending comparison with that record. If the record conflicts, resolve the conflict in an ADR before implementing the affected feature.
 
-This overview controls release scope. The focused contracts below control implementation semantics for their subsystem. v1.1 remains historical detail; an inconsistency with a focused contract is recorded in the [issue register](docs/Issue-Register.md), not silently reconciled in code.
+This overview controls release scope. The focused contracts below control implementation semantics for their subsystem. The issue register records unresolved decisions and required proof.
 
 ## Focused contracts
 

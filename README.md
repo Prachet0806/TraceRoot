@@ -1,10 +1,20 @@
-# TraceRoot planning documents
+# TraceRoot
 
-Current build progress and remaining work: [implementation status](IMPLEMENTATION_STATUS.md).
+TraceRoot produces evidence-linked reports for failed GitHub Actions attempts. The
+current target is a **locally runnable v1.2 pilot**. Start with the
+[pilot runbook](docs/LOCAL_PILOT.md), then see the
+[implementation status](IMPLEMENTATION_STATUS.md).
 
-## Local P0 prototype
+## Local pilot
 
-The implementation is a standard-library Python 3.12 local service prototype. It can ingest a fixture or collect an attempt through the GitHub Actions REST API with a supplied short-lived installation token. It verifies webhook HMAC signatures, deduplicates delivery, queues collection durably in SQLite, applies a limited pattern redactor before storing log text, and publishes an evidence-linked deterministic report. The redactor is **not qualified for real secrets**. The system has no user-authenticated private report API, baseline selection, or causal verification yet.
+The Python 3.12 service ingests fixtures or collects a GitHub attempt with a
+supplied installation token. It verifies webhook signatures, deduplicates
+delivery, queues collection in SQLite, redacts stored text, and publishes
+deterministic JSON/Markdown reports. The code also includes an authenticated
+report API, conservative push/same-branch comparison, revision snapshots,
+job-evidence submission, and a bounded model gateway. These paths have local
+fixture tests, but the redactor and external integrations are **not qualified
+for real private CI data**.
 
 ```powershell
 python -m traceroot.cli --db traceroot-current-demo.sqlite3 ingest-fixture fixtures/failed-attempt.json
@@ -12,11 +22,19 @@ python -m traceroot.cli --db traceroot-current-demo.sqlite3 report 42 9001 1
 python -m unittest discover -s tests -v
 ```
 
-The SQLite file is local prototype state and is ignored by Git. Re-ingesting identical input returns the same report; conflicting evidence for the same attempt is rejected until analysis revisions are implemented. The next engineering step is live qualification of GitHub collection and durable recovery under the [Pipeline](docs/02-pipeline.md) and [Evidence](docs/03-evidence.md) contracts.
+The SQLite file is ignored by Git. Re-ingesting identical input is idempotent;
+conflicting log replay is rejected. Comparison results use explicit analysis
+revisions. The
+three-family evaluation fixture is exploratory and cannot establish product
+value or release safety.
 
-The `compare-fixture` command evaluates the conservative push/same-branch baseline policy with `fixtures/baseline-push.json`. It is not yet wired to GitHub history or published reports.
+The `compare-fixture` command exercises the push/same-branch policy with
+`fixtures/baseline-push.json`; `run-comparison` persists a comparison for
+stored attempts and `publish-revision` publishes its report revision.
 
-`delete-evidence EVIDENCE_ID --reason PRIVACY_REQUEST` removes locally stored evidence text, marks its citations unavailable, and scrubs affected report observations. This is a local prototype operation; a production deletion workflow must also cover backups, indexes, provider copies, and audit retention.
+`delete-evidence EVIDENCE_ID --reason PRIVACY_REQUEST` removes local evidence
+text and invalidates its derivatives. A production deletion workflow must also
+cover backups, indexes, provider copies, and audit retention.
 
 For a controlled GitHub pilot, configure `TRACEROOT_GITHUB_APP_ID`, `TRACEROOT_GITHUB_INSTALLATION_ID`, `TRACEROOT_GITHUB_PRIVATE_KEY_PATH`, and `TRACEROOT_WEBHOOK_SECRET` in the process environment. The app rotates installation tokens in memory. For local experiments, `TRACEROOT_GITHUB_TOKEN` can supply a short-lived installation token instead. Do not put credentials in fixtures or command arguments. Then run:
 
@@ -26,9 +44,18 @@ python -m traceroot.cli --db traceroot.sqlite3 work-loop
 python -m traceroot.cli --db traceroot.sqlite3 collect-github OWNER REPO RUN_ID ATTEMPT
 ```
 
-The webhook endpoint listens on loopback only; a separate TLS reverse proxy and GitHub App installation are required for live delivery. `collect-github` is a manual alternative to the queue. GitHub's [webhook signature](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries) and [attempt-specific jobs API](https://docs.github.com/en/rest/actions/workflow-jobs) are used. The app token is not sent to redirected log hosts. This has been tested with fakes, not a live installation.
+The host process listens on loopback by default. Docker Compose binds the
+container to `127.0.0.1:8080` on the host. A TLS endpoint and GitHub App
+installation are required for live delivery. `collect-github` is a manual
+alternative to the queue. The GitHub client has fake-transport tests, not a
+live installation qualification.
 
-The loopback server also offers a pilot report endpoint at `/api/v1/repositories/{repository_id}/runs/{run_id}/attempts/{attempt}/report?format=json|markdown`. It stays disabled unless `TRACEROOT_OPERATOR_TOKEN` and `TRACEROOT_ALLOWED_REPOSITORY_IDS` are configured. This single-operator access path is not the final GitHub-identity, tenant-aware API and must not be exposed as a public service.
+The loopback server offers a legacy operator report endpoint at
+`/api/v1/repositories/{repository_id}/runs/{run_id}/attempts/{attempt}/report?format=json|markdown`.
+It stays disabled unless `TRACEROOT_OPERATOR_TOKEN` and
+`TRACEROOT_ALLOWED_REPOSITORY_IDS` are configured. The v1 API also supports
+short-lived user tokens and repository roles; its OAuth exchange has local fake
+tests but no hosted qualification.
 
 The [GitHub App auth module](traceroot/app_auth.py) follows GitHub's [JWT](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-json-web-token-jwt-for-a-github-app) and [installation-token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app) flows. It requires the `cryptography` dependency from `pyproject.toml` when App credentials are used.
 
@@ -45,4 +72,4 @@ Focused implementation contracts:
 7. [Evaluation](docs/07-evaluation.md)
 8. [Implementation](docs/08-implementation.md)
 
-The [v1.1 blueprint](TraceRoot-Engineering-Plan-v1.1.md) and [v1.1 review](TraceRoot-Plan-Review.md) are retained for history. No TraceRoot v1.4 architecture baseline or application code was present in this workspace on 27 November 2026. The focused contracts are design proposals; their live GitHub, database, security and evaluation acceptance tests remain open.
+The v1.4 architecture baseline referenced by the design review is not present in this workspace. The focused contracts describe current semantics; implementation and qualification progress is tracked in [status](IMPLEMENTATION_STATUS.md).

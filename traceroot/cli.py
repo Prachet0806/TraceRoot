@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -21,12 +22,13 @@ from .evaluation import load_and_run_evaluation
 from .github import GitHubClient, GitHubError
 from .knowledge import create_issue, review_issue_mapping
 from .server import create_user_token, serve_webhooks
-from .webhook import accept_webhook, reconcile_repository, work_once
+from .webhook import accept_webhook, reconcile_repository, work_once, workflow_allowed
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="traceroot")
-    parser.add_argument("--db", default="traceroot.sqlite3", help="SQLite path for local prototype")
+    parser.add_argument("--db", default=os.environ.get("TRACEROOT_DB_PATH", "traceroot.sqlite3"),
+                        help="SQLite path for local pilot (or TRACEROOT_DB_PATH)")
     commands = parser.add_subparsers(dest="command", required=True)
 
     ingest = commands.add_parser("ingest-fixture", help="Ingest a local JSON fixture, not a live GitHub run")
@@ -82,9 +84,8 @@ def main(argv: list[str] | None = None) -> int:
     grant.add_argument("repository_uuid")
     grant.add_argument("role", choices=("READER", "MAINTAINER", "TENANT_ADMIN"))
 
-    tok = commands.add_parser("create-token", help="Create an API bearer token for a GitHub user ID")
+    tok = commands.add_parser("create-token", help="Generate an API bearer token for a GitHub user ID")
     tok.add_argument("github_user_id", type=int)
-    tok.add_argument("raw_token")
 
     pol = commands.add_parser("set-policy", help="Set repository retention and model opt-in policy")
     pol.add_argument("repository_uuid")
@@ -129,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
             token = configured_token()
             fixture = GitHubClient(token).collect_attempt(
                 args.owner, args.repo, args.github_run_id, args.attempt_number)
+            if not workflow_allowed(fixture.get("workflow_id")):
+                raise InputError("Workflow is not allowlisted")
             result = ingest_fixture(args.db, fixture, authenticated_source=True)
             print(json.dumps({"diagnosis_id": result["diagnosis_id"],
                               "repository_id": result["repository_id"],
@@ -156,8 +159,10 @@ def main(argv: list[str] | None = None) -> int:
             except KeyboardInterrupt:
                 pass
         elif args.command == "serve-webhooks":
-            if args.host not in ("127.0.0.1", "::1", "localhost"):
-                raise InputError("Webhook server must bind to loopback behind a TLS proxy")
+            if (args.host not in ("127.0.0.1", "::1", "localhost")
+                    and not (args.host == "0.0.0.0"
+                             and os.environ.get("TRACEROOT_ALLOW_CONTAINER_BIND") == "1")):
+                raise InputError("Non-loopback bind requires TRACEROOT_ALLOW_CONTAINER_BIND=1")
             serve_webhooks(args.db, os.environ.get("TRACEROOT_WEBHOOK_SECRET", ""),
                            args.host, args.port)
         elif args.command == "compare-fixture":
@@ -183,8 +188,9 @@ def main(argv: list[str] | None = None) -> int:
             grant_user_role(args.db, args.github_user_id, args.repository_uuid, args.role)
             print(json.dumps({"status": "GRANTED"}, sort_keys=True))
         elif args.command == "create-token":
-            create_user_token(args.db, args.github_user_id, args.raw_token)
-            print(json.dumps({"status": "CREATED"}, sort_keys=True))
+            raw_token = secrets.token_urlsafe(32)
+            create_user_token(args.db, args.github_user_id, raw_token)
+            print(json.dumps({"status": "CREATED", "token": raw_token}, sort_keys=True))
         elif args.command == "set-policy":
             opt_in = None if args.model_opt_in is None else (args.model_opt_in == "true")
             print(json.dumps(set_repository_policy(args.db, args.repository_uuid,

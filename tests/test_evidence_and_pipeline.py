@@ -15,6 +15,7 @@ from pathlib import Path
 from traceroot.core import (ConflictError, InputError, QuarantineError,
                             delete_evidence, get_cited_lines, get_report,
                             ingest_fixture, markdown_report, redact,
+                            register_repository,
                             redact_structure)
 from traceroot.evidence import (LocalEvidenceStore, _PureRSAPublicKey,
                                 _SHA256_DIGEST_INFO_PREFIX, extract_bounded_zip,
@@ -214,6 +215,7 @@ class EvidenceAndPipelineTests(unittest.TestCase):
                             key_resolver=_test_key_resolver)
 
     def test_oidc_submission_and_deletion(self) -> None:
+        register_repository(self.db, 42, "acme", "widget", installation_id="99")
         ingest_fixture(self.db, {
             "repository_id": 42,
             "github_run_id": 9001,
@@ -259,6 +261,16 @@ class EvidenceAndPipelineTests(unittest.TestCase):
         outcomes = get_test_outcomes(self.db, job_uuid)
         self.assertEqual(outcomes["coverage_state"], "COMPLETE")
         self.assertEqual(outcomes["outcomes"][0]["retry_index"], "UNKNOWN")
+
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("UPDATE repository SET installation_status='REVOKED' WHERE github_repo_id=42")
+            conn.commit()
+        with self.assertRaises(InputError):
+            submit_job_evidence(
+                self.db, token, "JUNIT",
+                b'<testsuite><testcase classname="t" name="test_two"/></testsuite>',
+                key_resolver=_test_key_resolver,
+            )
 
         affected = delete_evidence(self.db, junit_res["evidence_id"], "PRIVACY_REQUEST")
         self.assertGreaterEqual(affected, 0)

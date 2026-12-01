@@ -35,11 +35,9 @@ class EvaluationTests(unittest.TestCase):
         if not path.exists():
             self.skipTest("eval_corpus.json not found")
         result = load_and_run_evaluation(path)
-        fam_001 = next((r for r in result["results"] if r["family_id"] == "family-001"), None)
-        if fam_001 is None:
-            self.skipTest("family-001 not in corpus")
-        # Variant C should have attempted baseline selection (may be MISSING or found)
-        self.assertIn("selected_baseline_job_id", fam_001["C"])
+        fam_001 = next(r for r in result["results"]
+                       if r["family_id"] == "fam-001-push-dep-regression")
+        self.assertEqual(fam_001["C"]["selected_baseline_job_id"], 1001)
         # Variant A never selects a baseline
         self.assertIsNone(fam_001["A"]["selected_baseline_job_id"])
 
@@ -49,9 +47,9 @@ class EvaluationTests(unittest.TestCase):
         if not path.exists():
             self.skipTest("eval_corpus.json not found")
         result = load_and_run_evaluation(path)
-        fam_002 = next((r for r in result["results"] if r["family_id"] == "family-002"), None)
-        if fam_002 is None:
-            self.skipTest("family-002 not in corpus")
+        fam_002 = next(r for r in result["results"]
+                       if r["family_id"] == "fam-002-pr-merge-abstain")
+        self.assertEqual(fam_002["C"]["baseline_status"], "NO_ELIGIBLE_BASELINE")
         for variant in ("A", "B", "C"):
             self.assertEqual(fam_002[variant]["disposition"], "INCONCLUSIVE",
                              f"Variant {variant} should be INCONCLUSIVE for family-002")
@@ -62,9 +60,9 @@ class EvaluationTests(unittest.TestCase):
         if not path.exists():
             self.skipTest("eval_corpus.json not found")
         result = load_and_run_evaluation(path)
-        fam_003 = next((r for r in result["results"] if r["family_id"] == "family-003"), None)
-        if fam_003 is None:
-            self.skipTest("family-003 not in corpus")
+        fam_003 = next(r for r in result["results"]
+                       if r["family_id"] == "fam-003-same-sha-flaky")
+        self.assertEqual(fam_003["C"]["baseline_status"], "NO_ELIGIBLE_BASELINE")
         for variant in ("A", "B", "C"):
             self.assertFalse(fam_003[variant].get("confident_causal_claim"),
                              f"Variant {variant} must not emit confident causal claim for family-003")

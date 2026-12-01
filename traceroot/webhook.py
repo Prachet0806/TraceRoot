@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import re
 import time
 import uuid
@@ -20,6 +21,14 @@ MAX_WEBHOOK_BYTES = 1_000_000
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 120
 _DELIVERY = re.compile(r"^[A-Za-z0-9-]{1,100}$")
+
+
+def workflow_allowed(workflow_id: Any) -> bool:
+    raw = os.environ.get("TRACEROOT_ALLOWED_WORKFLOW_IDS", "")
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    if not parts or any(not part.isdecimal() or int(part) <= 0 for part in parts):
+        return False
+    return isinstance(workflow_id, int) and not isinstance(workflow_id, bool) and workflow_id in {int(part) for part in parts}
 
 
 def accept_webhook(db_path: str | Path, body: bytes, signature: str,
@@ -46,6 +55,8 @@ def accept_webhook(db_path: str | Path, body: bytes, signature: str,
                                      (inst_id,)).fetchall()
                 conn.execute("UPDATE repository SET installation_status='REVOKED' WHERE installation_id=?",
                              (inst_id,))
+                conn.execute("DELETE FROM user_role WHERE repository_id IN "
+                             "(SELECT id FROM repository WHERE installation_id=?)", (inst_id,))
                 for r in repos:
                     conn.execute("UPDATE work_item SET status='FAILED', lease_until=NULL, last_error='INSTALLATION_REVOKED' WHERE repository_id=? AND status IN ('PENDING','IN_PROGRESS')",
                                  (r["github_repo_id"],))
@@ -64,10 +75,13 @@ def accept_webhook(db_path: str | Path, body: bytes, signature: str,
         repo = payload["repository"]["name"]
         run_id = payload["workflow_run"]["id"]
         attempt = payload["workflow_run"]["run_attempt"]
+        workflow_id = payload["workflow_run"]["workflow_id"]
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise InputError("Invalid workflow_run webhook shape") from exc
     if action != "completed":
         return {"status": "IGNORED_ACTION"}
+    if not workflow_allowed(workflow_id):
+        return {"status": "IGNORED_WORKFLOW"}
     if any(isinstance(value, bool) or not isinstance(value, int) or value <= 0
            for value in (repository_id, run_id, attempt)):
         raise InputError("Invalid webhook identity")
@@ -77,6 +91,12 @@ def accept_webhook(db_path: str | Path, body: bytes, signature: str,
     digest = hashlib.sha256(body).hexdigest()
     with closing(_connect(db_path)) as conn:
         with conn:
+            registered = conn.execute("""SELECT owner, name FROM repository
+                WHERE github_repo_id=? AND installation_status='ACTIVE'""",
+                (repository_id,)).fetchone()
+            if (registered is None or registered["owner"].casefold() != owner.casefold()
+                    or registered["name"].casefold() != repo.casefold()):
+                return {"status": "IGNORED_REPOSITORY"}
             prior = conn.execute("SELECT payload_hash FROM webhook_delivery WHERE delivery_id=?",
                                  (delivery_id,)).fetchone()
             if prior:
@@ -104,10 +124,10 @@ def work_once(db_path: str | Path, token: str,
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("""SELECT w.id,w.repository_id,w.github_run_id,w.attempt_number,w.owner,w.repo,w.attempts
             FROM work_item w
-            LEFT JOIN repository r ON r.github_repo_id=w.repository_id
+            JOIN repository r ON r.github_repo_id=w.repository_id
             WHERE ((w.status='PENDING' AND w.not_before<=?) OR
                    (w.status='IN_PROGRESS' AND w.lease_until<=?))
-              AND COALESCE(r.installation_status, 'ACTIVE')='ACTIVE'
+              AND r.installation_status='ACTIVE'
             ORDER BY w.not_before,w.id LIMIT 1""", (now, now)).fetchone()
         if row is None:
             conn.commit()
@@ -123,14 +143,26 @@ def work_once(db_path: str | Path, token: str,
         if (fixture["repository_id"], fixture["github_run_id"], fixture["attempt_number"]) != (
                 item["repository_id"], item["github_run_id"], item["attempt_number"]):
             raise GitHubError("Webhook and API execution identity mismatch")
+        if not workflow_allowed(fixture.get("workflow_id")):
+            raise InputError("Workflow is not allowlisted")
         report = ingest_fixture(db_path, fixture, authenticated_source=True)
     except InstallationRevokedError:
         with closing(_connect(db_path)) as conn, conn:
             conn.execute("UPDATE repository SET installation_status='REVOKED' WHERE github_repo_id=?",
                          (item["repository_id"],))
+            conn.execute("DELETE FROM user_role WHERE repository_id IN "
+                         "(SELECT id FROM repository WHERE github_repo_id=?)",
+                         (item["repository_id"],))
             updated = conn.execute("""UPDATE work_item SET status='FAILED', lease_until=NULL,
                 last_error='INSTALLATION_REVOKED' WHERE id=? AND status='IN_PROGRESS' AND lease_until=?""",
                 (item["id"], claim_lease_until))
+            conn.execute("""UPDATE work_item SET status='FAILED', lease_until=NULL,
+                last_error='INSTALLATION_REVOKED' WHERE repository_id=? AND id<>?
+                AND status IN ('PENDING','IN_PROGRESS')""",
+                (item["repository_id"], item["id"]))
+            conn.execute("""UPDATE run_analysis SET outcome='CANCELLED', wait_reason=NULL
+                WHERE repository_id=? AND stage!='PUBLISHED'""",
+                (item["repository_id"],))
             record_audit_event(conn, item["repository_id"], "INSTALLATION_REVOKED", "worker", item["id"], {})
         return {"status": "INSTALLATION_REVOKED" if updated.rowcount else "LEASE_LOST", "work_id": item["id"]}
     except RateLimitError as exc:
@@ -172,6 +204,17 @@ def reconcile_repository(db_path: str | Path, owner: str, repo: str, token: str,
         raise InputError("GitHub token is required for reconciliation")
     if per_page < 1 or per_page > 100 or max_pages < 1:
         raise InputError("Invalid pagination bounds")
+    with closing(_connect(db_path)) as conn:
+        registered = conn.execute("""SELECT github_repo_id FROM repository
+            WHERE owner=? COLLATE NOCASE AND name=? COLLATE NOCASE
+            AND installation_status='ACTIVE'""",
+            (owner, repo)).fetchone()
+    if registered is None or (repository_id is not None and
+                              repository_id != registered["github_repo_id"]):
+        raise InputError("Repository is not registered and active")
+    registered_id = registered["github_repo_id"]
+    if not os.environ.get("TRACEROOT_ALLOWED_WORKFLOW_IDS"):
+        raise InputError("TRACEROOT_ALLOWED_WORKFLOW_IDS is required for reconciliation")
     client = client_factory(token)
     scanned = 0
     queued = 0
@@ -189,8 +232,13 @@ def reconcile_repository(db_path: str | Path, owner: str, repo: str, token: str,
                 scanned += 1
                 run_id = run.get("id")
                 attempt = run.get("run_attempt", 1)
-                repo_id = repository_id or run.get("repository", {}).get("id")
-                if not isinstance(run_id, int) or not isinstance(attempt, int) or not isinstance(repo_id, int):
+                repo_id = run.get("repository", {}).get("id")
+                if not workflow_allowed(run.get("workflow_id")):
+                    continue
+                if (not isinstance(run_id, int) or isinstance(run_id, bool)
+                        or not isinstance(attempt, int) or isinstance(attempt, bool)
+                        or not isinstance(repo_id, int) or isinstance(repo_id, bool)
+                        or repo_id != registered_id):
                     continue
                 exists = conn.execute("""SELECT 1 FROM run_attempt
                     WHERE repository_id=? AND github_run_id=? AND attempt_number=?""",

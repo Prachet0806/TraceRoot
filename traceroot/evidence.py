@@ -376,6 +376,11 @@ def submit_job_evidence(db_path: str | Path, bearer_token: str, payload_kind: st
     ts = int(time.time()) if now is None else now
 
     with closing(_connect(db_path)) as conn, conn:
+        active = conn.execute("""SELECT 1 FROM repository
+            WHERE github_repo_id=? AND installation_status='ACTIVE'""",
+            (repo_id,)).fetchone()
+        if active is None:
+            raise InputError("Repository is not registered and active")
         prior = conn.execute("SELECT id, token_hash, payload_digest, attribution, evidence_id FROM job_submission WHERE idempotency_key=?",
                              (idem_key,)).fetchone()
         if prior:
