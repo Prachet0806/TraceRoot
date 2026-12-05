@@ -1,5 +1,35 @@
 # TraceRoot
 
+A CI failure analyzer that won't say “root cause” until the evidence supports
+it: claims cite log spans, confounds are listed, and the strongest verdict
+stays disabled until a counterexample corpus clears it.
+
+From [`fixtures/failed-attempt.json`](fixtures/failed-attempt.json), rendered by
+`python -m traceroot.cli report 42 9001 1` after ingestion:
+
+## Example report: run 9001 attempt 1
+
+Disposition: **INCONCLUSIVE**
+
+### Jobs
+
+- test-python: failure (job 1001)
+
+### Observed failures
+
+**test-python**
+
+- AssertionError: expected 200, got 500 (evidence 2c3e59bb-e3e7-4e42-82dc-f0e36470ceba, lines 1-3)
+- PYTEST\_FAILURE: AssertionError (evidence 2c3e59bb-e3e7-4e42-82dc-f0e36470ceba, lines 4-4)
+
+### Limits
+
+- Fixture input is not authenticated GitHub data.
+- No baseline or causal verification was performed.
+
+Evidence IDs are generated on ingestion; the citations above are from one
+rendered run.
+
 TraceRoot produces evidence-linked reports for failed GitHub Actions attempts. The
 current target is a **locally runnable v1.2 pilot**. Start with the
 [pilot runbook](docs/LOCAL_PILOT.md), then see the
