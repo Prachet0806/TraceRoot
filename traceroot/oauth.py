@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import secrets
@@ -37,7 +38,7 @@ class UrlOAuthTransport:
                 return Response(resp.status, raw, dict(resp.headers))
         except urllib.error.HTTPError as exc:
             return Response(exc.code, b"", dict(exc.headers))
-        except urllib.error.URLError as exc:
+        except (OSError, http.client.HTTPException) as exc:
             raise InputError("GitHub OAuth request failed") from exc
 
 
@@ -131,14 +132,18 @@ def exchange_oauth_session(db_path: str | Path, oauth_client: GitHubOAuthClient,
     login = user["login"]
 
     synced: list[dict[str, Any]] = []
+    # Ask GitHub for every role before writing, so sign-in never holds the database during network calls.
+    with closing(_connect(db_path)) as conn:
+        active = conn.execute("SELECT id, owner, name FROM repository WHERE installation_status='ACTIVE'").fetchall()
+    roles = {r["id"]: oauth_client.fetch_repo_role(gh_token, r["owner"], r["name"], login) for r in active}
     with closing(_connect(db_path)) as conn, conn:
-        repos = conn.execute("SELECT id, github_repo_id, owner, name, installation_status FROM repository").fetchall()
+        repos = conn.execute("SELECT id, github_repo_id, installation_status FROM repository").fetchall()
         for r in repos:
             if r["installation_status"] != "ACTIVE":
                 conn.execute("DELETE FROM user_role WHERE github_user_id=? AND repository_id=?",
                              (uid, r["id"]))
                 continue
-            role = oauth_client.fetch_repo_role(gh_token, r["owner"], r["name"], login)
+            role = roles.get(r["id"])
             if role is None:
                 conn.execute("DELETE FROM user_role WHERE github_user_id=? AND repository_id=?",
                              (uid, r["id"]))

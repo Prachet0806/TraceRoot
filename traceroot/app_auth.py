@@ -7,6 +7,7 @@ The generated JWT and installation token are never persisted or logged.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import threading
@@ -15,10 +16,21 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+from typing import Any
+
+from .github import GitHubClient, GitHubError, RateLimitError, Response
 
 
 class AppAuthenticationError(RuntimeError):
     pass
+
+
+class InstallationUnavailableError(AppAuthenticationError):
+    """GitHub refused to mint a token because the installation is gone or suspended.
+
+    A 404 or 403 from the installation access-token endpoint, after the App JWT
+    was accepted, is the worker's own observation of revocation.
+    """
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -31,7 +43,8 @@ def _base64url(raw: bytes) -> str:
 
 
 class InstallationTokenProvider:
-    def __init__(self, app_id: str, installation_id: str, private_key_path: str | Path) -> None:
+    def __init__(self, app_id: str, installation_id: str, private_key_path: str | Path,
+                 opener: Any = None) -> None:
         if not app_id.isdecimal() or not installation_id.isdecimal():
             raise AppAuthenticationError("Numeric app and installation IDs are required")
         self.app_id = app_id
@@ -40,6 +53,12 @@ class InstallationTokenProvider:
         self._token: str | None = None
         self._expires_at = 0.0
         self._lock = threading.Lock()
+        self._opener = opener
+
+    def invalidate(self) -> None:
+        """Drop the cached token, e.g. after GitHub answered 401 to it."""
+        with self._lock:
+            self._token, self._expires_at = None, 0.0
 
     @classmethod
     def from_environment(cls) -> InstallationTokenProvider:
@@ -82,15 +101,32 @@ class InstallationTokenProvider:
                          "X-GitHub-Api-Version": "2022-11-28",
                          "Content-Type": "application/json",
                          "User-Agent": "TraceRoot/0.1"})
+            opener = self._opener or urllib.request.build_opener(_NoRedirect)
             try:
-                with urllib.request.build_opener(_NoRedirect).open(request, timeout=20) as response:
+                with opener.open(request, timeout=20) as response:
                     if response.status != 201:
                         raise AppAuthenticationError("GitHub did not create an installation token")
                     raw = response.read(100_001)
                     if len(raw) > 100_000:
                         raise AppAuthenticationError("Installation-token response too large")
                     body = json.loads(raw)
-            except (urllib.error.URLError, ValueError, KeyError) as exc:
+            except urllib.error.HTTPError as exc:
+                try:
+                    body = exc.read(65_536)
+                except (OSError, http.client.HTTPException):
+                    body = b""
+                try:
+                    GitHubClient._raise_access_error(Response(exc.code, body, dict(exc.headers)))
+                except RateLimitError as limited:
+                    raise AppAuthenticationError("GitHub rate limited the installation-token request") from limited
+                except GitHubError:
+                    pass  # classified by status below
+                if exc.code in (403, 404):
+                    raise InstallationUnavailableError(
+                        f"GitHub refused an installation token: HTTP {exc.code}") from None
+                raise AppAuthenticationError(
+                    f"GitHub installation-token request failed: HTTP {exc.code}") from None
+            except (OSError, http.client.HTTPException, ValueError) as exc:
                 raise AppAuthenticationError("GitHub installation-token request failed") from exc
             token = body.get("token")
             expires = body.get("expires_at")

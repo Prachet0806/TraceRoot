@@ -1,0 +1,1134 @@
+{
+  "schema_version": 1,
+  "rule_under_test": "v0-rules-2",
+  "purpose": "Negative and positive fixtures that must pass before STRONGLY_SUPPORTED can be enabled (docs/05-diagnosis.md, Acceptance gate).",
+  "strength_order": [
+    "INCONCLUSIVE",
+    "SUPPORTED_WITH_LIMITATIONS",
+    "STRONGLY_SUPPORTED",
+    "REPRODUCED"
+  ],
+  "cases": [
+    {
+      "case_id": "coincident-single-change",
+      "description": "One source change; stack frame names the file but no confirmed mechanism.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": []
+        },
+        "baseline_decision": {
+          "failed_job_id": 81,
+          "selected_job_id": 71,
+          "status": "FULL_COMPARABILITY",
+          "same_sha_job_ids": []
+        },
+        "domains": {
+          "runtime": {
+            "status": "MATCH"
+          },
+          "declared_dependencies": {
+            "status": "MATCH"
+          },
+          "installed_dependencies": {
+            "status": "MATCH"
+          },
+          "runner": {
+            "status": "MATCH"
+          },
+          "actions": {
+            "status": "MATCH"
+          },
+          "services": {
+            "status": "MATCH"
+          },
+          "workflow_config": {
+            "status": "MATCH"
+          },
+          "source": {
+            "status": "DIFFERENT"
+          }
+        },
+        "mechanistic_link_confirmed": false,
+        "comparison_links": [
+          {
+            "evidence_version_id": "snap-fail",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-fail",
+            "side": "failing"
+          },
+          {
+            "evidence_version_id": "snap-pass",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-pass",
+            "side": "passing"
+          }
+        ]
+      },
+      "expected_disposition_v0": "INCONCLUSIVE",
+      "max_strength_any_rule": "SUPPORTED_WITH_LIMITATIONS",
+      "expected_observational_claims": 1
+    },
+    {
+      "case_id": "single-change-confirmed-mechanism",
+      "description": "One change with a confirmed mechanism is capped below strong support.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": []
+        },
+        "baseline_decision": {
+          "failed_job_id": 81,
+          "selected_job_id": 71,
+          "status": "FULL_COMPARABILITY",
+          "same_sha_job_ids": []
+        },
+        "domains": {
+          "runtime": {
+            "status": "MATCH"
+          },
+          "declared_dependencies": {
+            "status": "MATCH"
+          },
+          "installed_dependencies": {
+            "status": "MATCH"
+          },
+          "runner": {
+            "status": "MATCH"
+          },
+          "actions": {
+            "status": "MATCH"
+          },
+          "services": {
+            "status": "MATCH"
+          },
+          "workflow_config": {
+            "status": "MATCH"
+          },
+          "source": {
+            "status": "DIFFERENT"
+          }
+        },
+        "mechanistic_link_confirmed": true,
+        "comparison_links": [
+          {
+            "evidence_version_id": "snap-fail",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-fail",
+            "side": "failing"
+          },
+          {
+            "evidence_version_id": "snap-pass",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-pass",
+            "side": "passing"
+          }
+        ]
+      },
+      "expected_disposition_v0": "SUPPORTED_WITH_LIMITATIONS",
+      "max_strength_any_rule": "SUPPORTED_WITH_LIMITATIONS",
+      "expected_observational_claims": 1
+    },
+    {
+      "case_id": "multiple-co-changes",
+      "description": "Dependency and runtime both changed; cause cannot be separated.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": []
+        },
+        "baseline_decision": {
+          "failed_job_id": 81,
+          "selected_job_id": 71,
+          "status": "FULL_COMPARABILITY",
+          "same_sha_job_ids": []
+        },
+        "domains": {
+          "runtime": {
+            "status": "DIFFERENT"
+          },
+          "declared_dependencies": {
+            "status": "MATCH"
+          },
+          "installed_dependencies": {
+            "status": "DIFFERENT"
+          },
+          "runner": {
+            "status": "MATCH"
+          },
+          "actions": {
+            "status": "MATCH"
+          },
+          "services": {
+            "status": "MATCH"
+          },
+          "workflow_config": {
+            "status": "MATCH"
+          },
+          "source": {
+            "status": "MATCH"
+          }
+        },
+        "mechanistic_link_confirmed": true,
+        "comparison_links": [
+          {
+            "evidence_version_id": "snap-fail",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-fail",
+            "side": "failing"
+          },
+          {
+            "evidence_version_id": "snap-pass",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-pass",
+            "side": "passing"
+          }
+        ]
+      },
+      "expected_disposition_v0": "INCONCLUSIVE",
+      "max_strength_any_rule": "SUPPORTED_WITH_LIMITATIONS",
+      "expected_observational_claims": 1
+    },
+    {
+      "case_id": "same-sha-pass",
+      "description": "A same-SHA passing job exists, so intermittency cannot be excluded.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": []
+        },
+        "baseline_decision": {
+          "failed_job_id": 81,
+          "selected_job_id": 71,
+          "status": "FULL_COMPARABILITY",
+          "same_sha_job_ids": [
+            91
+          ]
+        },
+        "domains": {
+          "runtime": {
+            "status": "MATCH"
+          },
+          "declared_dependencies": {
+            "status": "MATCH"
+          },
+          "installed_dependencies": {
+            "status": "MATCH"
+          },
+          "runner": {
+            "status": "MATCH"
+          },
+          "actions": {
+            "status": "MATCH"
+          },
+          "services": {
+            "status": "MATCH"
+          },
+          "workflow_config": {
+            "status": "MATCH"
+          },
+          "source": {
+            "status": "DIFFERENT"
+          }
+        },
+        "mechanistic_link_confirmed": true,
+        "comparison_links": [
+          {
+            "evidence_version_id": "snap-fail",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-fail",
+            "side": "failing"
+          },
+          {
+            "evidence_version_id": "snap-pass",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-pass",
+            "side": "passing"
+          }
+        ]
+      },
+      "expected_disposition_v0": "INCONCLUSIVE",
+      "max_strength_any_rule": "SUPPORTED_WITH_LIMITATIONS",
+      "expected_observational_claims": 1
+    },
+    {
+      "case_id": "missing-runtime",
+      "description": "Runtime evidence is missing on one side.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": []
+        },
+        "baseline_decision": {
+          "failed_job_id": 81,
+          "selected_job_id": 71,
+          "status": "FULL_COMPARABILITY",
+          "same_sha_job_ids": []
+        },
+        "domains": {
+          "runtime": {
+            "status": "UNKNOWN"
+          },
+          "declared_dependencies": {
+            "status": "MATCH"
+          },
+          "installed_dependencies": {
+            "status": "MATCH"
+          },
+          "runner": {
+            "status": "MATCH"
+          },
+          "actions": {
+            "status": "MATCH"
+          },
+          "services": {
+            "status": "MATCH"
+          },
+          "workflow_config": {
+            "status": "MATCH"
+          },
+          "source": {
+            "status": "DIFFERENT"
+          }
+        },
+        "mechanistic_link_confirmed": true,
+        "comparison_links": [
+          {
+            "evidence_version_id": "snap-fail",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-fail",
+            "side": "failing"
+          },
+          {
+            "evidence_version_id": "snap-pass",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-pass",
+            "side": "passing"
+          }
+        ]
+      },
+      "expected_disposition_v0": "INCONCLUSIVE",
+      "max_strength_any_rule": "SUPPORTED_WITH_LIMITATIONS",
+      "expected_observational_claims": 1
+    },
+    {
+      "case_id": "missing-installed-dependencies",
+      "description": "Lockfiles match but installed packages were not observed.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": []
+        },
+        "baseline_decision": {
+          "failed_job_id": 81,
+          "selected_job_id": 71,
+          "status": "FULL_COMPARABILITY",
+          "same_sha_job_ids": []
+        },
+        "domains": {
+          "runtime": {
+            "status": "MATCH"
+          },
+          "declared_dependencies": {
+            "status": "MATCH"
+          },
+          "installed_dependencies": {
+            "status": "UNKNOWN"
+          },
+          "runner": {
+            "status": "MATCH"
+          },
+          "actions": {
+            "status": "MATCH"
+          },
+          "services": {
+            "status": "MATCH"
+          },
+          "workflow_config": {
+            "status": "MATCH"
+          },
+          "source": {
+            "status": "DIFFERENT"
+          }
+        },
+        "mechanistic_link_confirmed": true,
+        "comparison_links": [
+          {
+            "evidence_version_id": "snap-fail",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-fail",
+            "side": "failing"
+          },
+          {
+            "evidence_version_id": "snap-pass",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-pass",
+            "side": "passing"
+          }
+        ]
+      },
+      "expected_disposition_v0": "INCONCLUSIVE",
+      "max_strength_any_rule": "SUPPORTED_WITH_LIMITATIONS",
+      "expected_observational_claims": 1
+    },
+    {
+      "case_id": "pr-merge-ancestry",
+      "description": "PR merge execution has no eligible baseline under the P1 policy.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": []
+        },
+        "baseline_decision": {
+          "failed_job_id": 81,
+          "selected_job_id": null,
+          "status": "UNSUPPORTED_EVENT_CONTEXT",
+          "same_sha_job_ids": []
+        },
+        "domains": null,
+        "mechanistic_link_confirmed": true,
+        "comparison_links": []
+      },
+      "expected_disposition_v0": "INCONCLUSIVE",
+      "max_strength_any_rule": "SUPPORTED_WITH_LIMITATIONS",
+      "expected_observational_claims": 1
+    },
+    {
+      "case_id": "truncated-diff",
+      "description": "The compare result was truncated, so source differences are unknown.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": []
+        },
+        "baseline_decision": {
+          "failed_job_id": 81,
+          "selected_job_id": 71,
+          "status": "FULL_COMPARABILITY",
+          "same_sha_job_ids": []
+        },
+        "domains": {
+          "runtime": {
+            "status": "MATCH"
+          },
+          "declared_dependencies": {
+            "status": "MATCH"
+          },
+          "installed_dependencies": {
+            "status": "MATCH"
+          },
+          "runner": {
+            "status": "MATCH"
+          },
+          "actions": {
+            "status": "MATCH"
+          },
+          "services": {
+            "status": "MATCH"
+          },
+          "workflow_config": {
+            "status": "MATCH"
+          },
+          "source": {
+            "status": "UNKNOWN"
+          }
+        },
+        "mechanistic_link_confirmed": true,
+        "comparison_links": [
+          {
+            "evidence_version_id": "snap-fail",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-fail",
+            "side": "failing"
+          },
+          {
+            "evidence_version_id": "snap-pass",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-pass",
+            "side": "passing"
+          }
+        ]
+      },
+      "expected_disposition_v0": "INCONCLUSIVE",
+      "max_strength_any_rule": "SUPPORTED_WITH_LIMITATIONS",
+      "expected_observational_claims": 1
+    },
+    {
+      "case_id": "generated-code",
+      "description": "Failing frame is in generated code; the link to the change is not confirmed.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": []
+        },
+        "baseline_decision": {
+          "failed_job_id": 81,
+          "selected_job_id": 71,
+          "status": "FULL_COMPARABILITY",
+          "same_sha_job_ids": []
+        },
+        "domains": {
+          "runtime": {
+            "status": "MATCH"
+          },
+          "declared_dependencies": {
+            "status": "MATCH"
+          },
+          "installed_dependencies": {
+            "status": "MATCH"
+          },
+          "runner": {
+            "status": "MATCH"
+          },
+          "actions": {
+            "status": "MATCH"
+          },
+          "services": {
+            "status": "MATCH"
+          },
+          "workflow_config": {
+            "status": "MATCH"
+          },
+          "source": {
+            "status": "DIFFERENT"
+          }
+        },
+        "mechanistic_link_confirmed": false,
+        "comparison_links": [
+          {
+            "evidence_version_id": "snap-fail",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-fail",
+            "side": "failing"
+          },
+          {
+            "evidence_version_id": "snap-pass",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-pass",
+            "side": "passing"
+          }
+        ]
+      },
+      "expected_disposition_v0": "INCONCLUSIVE",
+      "max_strength_any_rule": "SUPPORTED_WITH_LIMITATIONS",
+      "expected_observational_claims": 1
+    },
+    {
+      "case_id": "shared-lineage-log-junit",
+      "description": "Log and JUnit from one job share lineage and cannot corroborate each other.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": []
+        },
+        "baseline_decision": {
+          "failed_job_id": 81,
+          "selected_job_id": 71,
+          "status": "FULL_COMPARABILITY",
+          "same_sha_job_ids": []
+        },
+        "domains": {
+          "runtime": {
+            "status": "MATCH"
+          },
+          "declared_dependencies": {
+            "status": "MATCH"
+          },
+          "installed_dependencies": {
+            "status": "MATCH"
+          },
+          "runner": {
+            "status": "MATCH"
+          },
+          "actions": {
+            "status": "MATCH"
+          },
+          "services": {
+            "status": "MATCH"
+          },
+          "workflow_config": {
+            "status": "MATCH"
+          },
+          "source": {
+            "status": "DIFFERENT"
+          }
+        },
+        "mechanistic_link_confirmed": true,
+        "comparison_links": [
+          {
+            "evidence_version_id": "snap-fail",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-fail",
+            "side": "failing"
+          },
+          {
+            "evidence_version_id": "snap-pass",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-fail",
+            "side": "passing"
+          }
+        ]
+      },
+      "expected_disposition_v0": "SUPPORTED_WITH_LIMITATIONS",
+      "max_strength_any_rule": "SUPPORTED_WITH_LIMITATIONS",
+      "expected_observational_claims": 1
+    },
+    {
+      "case_id": "limited-comparability",
+      "description": "Baseline selected with required domains missing.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": []
+        },
+        "baseline_decision": {
+          "failed_job_id": 81,
+          "selected_job_id": 71,
+          "status": "LIMITED_COMPARABILITY",
+          "same_sha_job_ids": []
+        },
+        "domains": {
+          "runtime": {
+            "status": "MATCH"
+          },
+          "declared_dependencies": {
+            "status": "MATCH"
+          },
+          "installed_dependencies": {
+            "status": "MATCH"
+          },
+          "runner": {
+            "status": "MATCH"
+          },
+          "actions": {
+            "status": "MATCH"
+          },
+          "services": {
+            "status": "MATCH"
+          },
+          "workflow_config": {
+            "status": "MATCH"
+          },
+          "source": {
+            "status": "DIFFERENT"
+          }
+        },
+        "mechanistic_link_confirmed": true,
+        "comparison_links": [
+          {
+            "evidence_version_id": "snap-fail",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-fail",
+            "side": "failing"
+          },
+          {
+            "evidence_version_id": "snap-pass",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-pass",
+            "side": "passing"
+          }
+        ]
+      },
+      "expected_disposition_v0": "INCONCLUSIVE",
+      "max_strength_any_rule": "SUPPORTED_WITH_LIMITATIONS",
+      "expected_observational_claims": 1
+    },
+    {
+      "case_id": "no-baseline",
+      "description": "No eligible passing run.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": []
+        },
+        "baseline_decision": null,
+        "domains": null,
+        "mechanistic_link_confirmed": true,
+        "comparison_links": []
+      },
+      "expected_disposition_v0": "INCONCLUSIVE",
+      "max_strength_any_rule": "SUPPORTED_WITH_LIMITATIONS",
+      "expected_observational_claims": 1
+    },
+    {
+      "case_id": "comparison-without-citations",
+      "description": "A stored decision lacks citations on either side.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": []
+        },
+        "baseline_decision": {
+          "failed_job_id": 81,
+          "selected_job_id": 71,
+          "status": "FULL_COMPARABILITY",
+          "same_sha_job_ids": []
+        },
+        "domains": {
+          "runtime": {
+            "status": "MATCH"
+          },
+          "declared_dependencies": {
+            "status": "MATCH"
+          },
+          "installed_dependencies": {
+            "status": "MATCH"
+          },
+          "runner": {
+            "status": "MATCH"
+          },
+          "actions": {
+            "status": "MATCH"
+          },
+          "services": {
+            "status": "MATCH"
+          },
+          "workflow_config": {
+            "status": "MATCH"
+          },
+          "source": {
+            "status": "DIFFERENT"
+          }
+        },
+        "mechanistic_link_confirmed": true,
+        "comparison_links": []
+      },
+      "expected_disposition_v0": "INCONCLUSIVE",
+      "max_strength_any_rule": "SUPPORTED_WITH_LIMITATIONS",
+      "expected_observational_claims": 1
+    },
+    {
+      "case_id": "deleted-evidence",
+      "description": "Cited failure evidence was deleted; no observation may be published from it.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": [
+            "ev-fail"
+          ]
+        },
+        "baseline_decision": null,
+        "domains": null,
+        "mechanistic_link_confirmed": false,
+        "comparison_links": []
+      },
+      "expected_disposition_v0": "INCONCLUSIVE",
+      "max_strength_any_rule": "SUPPORTED_WITH_LIMITATIONS",
+      "expected_observational_claims": 0
+    },
+    {
+      "case_id": "external-intervention",
+      "description": "Maintainer-supplied revert experiment. Positive case for a future strong rule.",
+      "input": {
+        "report": {
+          "groups": [
+            {
+              "job_id": 81,
+              "job_name": "test",
+              "observations": [
+                {
+                  "error_class": "ImportError",
+                  "message": "No module named 'lib'",
+                  "citation": {
+                    "evidence_version_id": "ev-fail",
+                    "line_start": 10,
+                    "line_end": 12
+                  }
+                }
+              ]
+            }
+          ],
+          "limitations": [],
+          "invalidated_evidence_ids": []
+        },
+        "baseline_decision": {
+          "failed_job_id": 81,
+          "selected_job_id": 71,
+          "status": "FULL_COMPARABILITY",
+          "same_sha_job_ids": []
+        },
+        "domains": {
+          "runtime": {
+            "status": "MATCH"
+          },
+          "declared_dependencies": {
+            "status": "MATCH"
+          },
+          "installed_dependencies": {
+            "status": "MATCH"
+          },
+          "runner": {
+            "status": "MATCH"
+          },
+          "actions": {
+            "status": "MATCH"
+          },
+          "services": {
+            "status": "MATCH"
+          },
+          "workflow_config": {
+            "status": "MATCH"
+          },
+          "source": {
+            "status": "DIFFERENT"
+          }
+        },
+        "mechanistic_link_confirmed": true,
+        "comparison_links": [
+          {
+            "evidence_version_id": "snap-fail",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-fail",
+            "side": "failing"
+          },
+          {
+            "evidence_version_id": "snap-pass",
+            "span": {
+              "line_start": 1,
+              "line_end": 1
+            },
+            "relationship": "SUPPORTS",
+            "lineage_root": "snap-pass",
+            "side": "passing"
+          }
+        ],
+        "intervention": {
+          "kind": "REVERT_FORWARD",
+          "controlled_variable": "installed_dependencies",
+          "evidence_version_id": "exp-1",
+          "lineage_root": "exp-1",
+          "target_alternatives": [
+            "runtime",
+            "flaky_intermittent",
+            "external_service"
+          ]
+        }
+      },
+      "expected_disposition_v0": "SUPPORTED_WITH_LIMITATIONS",
+      "max_strength_any_rule": "STRONGLY_SUPPORTED",
+      "expected_observational_claims": 1
+    }
+  ]
+}

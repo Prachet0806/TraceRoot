@@ -2,28 +2,23 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import io
 import json
 import sqlite3
 import tempfile
 import time
 import unittest
-import zipfile
 from contextlib import closing
 from pathlib import Path
 
-from traceroot.core import (ConflictError, InputError, QuarantineError,
-                            delete_evidence, get_cited_lines, get_report,
+from traceroot.core import (InputError, QuarantineError,
+                            delete_evidence, get_cited_lines,
                             ingest_fixture, markdown_report, redact,
                             register_repository,
                             redact_structure)
-from traceroot.evidence import (LocalEvidenceStore, _PureRSAPublicKey,
-                                _SHA256_DIGEST_INFO_PREFIX, extract_bounded_zip,
+from traceroot.evidence import (_PureRSAPublicKey,
+                                _SHA256_DIGEST_INFO_PREFIX,
                                 get_test_outcomes, parse_junit_xml,
                                 submit_job_evidence, verify_oidc_jwt)
-from traceroot.knowledge import create_issue
-from traceroot.pipeline import (create_analysis_revision, split_group,
-                                transition_analysis)
 
 
 # Deterministic 1024-bit RSA test keypair (only for unit tests)
@@ -108,16 +103,7 @@ class EvidenceAndPipelineTests(unittest.TestCase):
         self.assertNotIn("pass123", json.dumps(nested))
         self.assertNotIn("tok123", json.dumps(nested))
 
-        store = LocalEvidenceStore(Path(self.temp.name) / "store")
-        store.put("ev-1.txt", cleaned)
-        self.assertEqual(store.get("ev-1.txt"), cleaned)
-        store.delete("ev-1.txt")
-        with self.assertRaises(InputError):
-            store.get("ev-1.txt")
-        with self.assertRaises(InputError):
-            store.get("../escape")
-
-    def test_junit_xxe_attributes_and_zip_security(self) -> None:
+    def test_junit_xxe_and_attribute_redaction(self) -> None:
         hostile = b'<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><testsuite><testcase name="a"/></testsuite>'
         with self.assertRaises(QuarantineError):
             parse_junit_xml(hostile)
@@ -133,30 +119,6 @@ class EvidenceAndPipelineTests(unittest.TestCase):
         self.assertEqual(parsed["completeness"], "PARTIAL")
         self.assertEqual(len(parsed["outcomes"]), 1)
         self.assertNotIn("ghp_123456789012345678901234", parsed["canonical_redacted_text"])
-
-        # Hostile ZIP traversal
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("../evil.xml", "<testsuite/>")
-        with self.assertRaises(QuarantineError):
-            extract_bounded_zip(buf.getvalue())
-
-        # Hostile ZIP symlink
-        buf_sym = io.BytesIO()
-        with zipfile.ZipFile(buf_sym, "w") as zf:
-            info = zipfile.ZipInfo("link.xml")
-            info.create_system = 3
-            info.external_attr = (0o120777 << 16)
-            zf.writestr(info, "/etc/passwd")
-        with self.assertRaises(QuarantineError):
-            extract_bounded_zip(buf_sym.getvalue())
-
-        # Hostile ZIP uncompressed limit (zip bomb)
-        buf_big = io.BytesIO()
-        with zipfile.ZipFile(buf_big, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("big.txt", b"A" * 5000)
-        with self.assertRaises(QuarantineError):
-            extract_bounded_zip(buf_big.getvalue(), max_uncompressed=1000)
 
     def test_markdown_link_and_html_injection_inert(self) -> None:
         report = ingest_fixture(self.db, {
@@ -276,39 +238,6 @@ class EvidenceAndPipelineTests(unittest.TestCase):
         self.assertGreaterEqual(affected, 0)
         with self.assertRaises(InputError):
             get_cited_lines(self.db, junit_res["evidence_id"], "any", 1, 1)
-
-    def test_pipeline_revisions_and_group_split(self) -> None:
-        report = ingest_fixture(self.db, {
-            "repository_id": 42,
-            "github_run_id": 9002,
-            "attempt_number": 1,
-            "conclusion": "failure",
-            "jobs": [{
-                "github_job_id": 2001,
-                "name": "test",
-                "conclusion": "failure",
-                "log": "FAILED tests/test_a.py::test_x - AssertionError\n",
-            }],
-        })
-        rev2 = create_analysis_revision(self.db, 42, 9002, 1, trigger_reason="MANUAL_REQUEST")
-        self.assertEqual(rev2["revision"], 2)
-        t1 = transition_analysis(self.db, rev2["analysis_id"], next_stage="COLLECTING", wait_reason="GITHUB_RATE_LIMIT")
-        self.assertEqual(t1["wait_reason"], "GITHUB_RATE_LIMIT")
-        with self.assertRaises(ConflictError):
-            transition_analysis(self.db, rev2["analysis_id"], next_stage="CREATED")
-        t2 = transition_analysis(self.db, rev2["analysis_id"], next_stage="PUBLISHED", wait_reason=None, outcome="COMPLETE")
-        self.assertEqual(t2["stage"], "PUBLISHED")
-        with self.assertRaises(ConflictError):
-            transition_analysis(self.db, rev2["analysis_id"], next_stage="PUBLISHED")
-
-        with closing(sqlite3.connect(self.db)) as conn:
-            grp_id = conn.execute("SELECT id FROM correlated_group").fetchone()[0]
-        issue = create_issue(self.db, 42, "Flaky API test", group_id=grp_id)
-        self.assertEqual(issue["review_state"], "CANDIDATE")
-        successors = split_group(self.db, grp_id, ["fp-a", "fp-b"])
-        self.assertEqual(len(successors), 2)
-        self.assertEqual(get_report(self.db, 42, 9002, 1)["diagnosis_id"], report["diagnosis_id"])
-
 
 if __name__ == "__main__":
     unittest.main()

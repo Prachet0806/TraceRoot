@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable
 
-from .core import InputError, _connect, record_audit_event
+from .core import REDACTION_VERSION, InputError, _connect, _digest, record_audit_event, redact_structure
 
 
 ALGORITHM_VERSION = "push-baseline-1"
@@ -158,6 +158,43 @@ def evaluate_domain_comparison(failing_env: dict[str, Any], candidate_env: dict[
     return domains
 
 
+def _comparison_citation(conn, comparison_id: str, side: str, row, ancestry: dict | None,
+                         now: int) -> dict[str, Any]:
+    facts = {name: row[name] for name in (
+        "github_job_id", "github_run_id", "attempt_number", "workflow_id", "job_identity", "name",
+        "matrix_signature", "event_type", "branch", "conclusion", "checkout_status",
+        "checked_out_sha", "completed_at_epoch",
+    )}
+    environment = json.loads(row["environment_json"]) if row["environment_json"] else {}
+    facts["observed_domains"] = {name: environment[name] for name in COMPARISON_DOMAINS
+                                 if environment.get(name) is not None}
+    if ancestry is not None:
+        facts["ancestry_to_failed_checkout"] = ancestry
+    for name, value in facts["observed_domains"].items():
+        encoded = json.dumps(value, sort_keys=True, ensure_ascii=True)
+        if len(encoded) > 4000:
+            facts["observed_domains"][name] = {
+                "representation": "canonical-json-sha256", "sha256": _digest(encoded),
+            }
+    text = json.dumps(redact_structure(facts), sort_keys=True, indent=2)
+    evidence_id, span_id = str(uuid.uuid4()), str(uuid.uuid4())
+    content_hash, final_line = _digest(text), len(text.splitlines())
+    conn.execute("""INSERT INTO evidence_version
+        (id,job_id,canonical_redacted_text,content_hash,redaction_version,parser_version,
+         source_kind,availability,lineage_root,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        (evidence_id, row["id"], text, content_hash, REDACTION_VERSION, ALGORITHM_VERSION,
+         "COMPARISON_INPUT", "AVAILABLE", evidence_id, now))
+    conn.execute("INSERT INTO evidence_span VALUES (?,?,?,?,?)",
+                 (span_id, evidence_id, 1, final_line, content_hash))
+    link = {"evidence_version_id": evidence_id, "content_hash": content_hash, "span_id": span_id,
+            "job_id": row["github_job_id"], "side": side, "source_kind": "COMPARISON_INPUT",
+            "span": {"line_start": 1, "line_end": final_line}, "relationship": "SUPPORTS",
+            "lineage_root": evidence_id, "availability": "AVAILABLE"}
+    conn.execute("INSERT INTO comparison_citation VALUES (?,?,?)",
+                 (comparison_id, side, json.dumps(link, sort_keys=True)))
+    return link
+
+
 def run_baseline_comparison(db_path: str | Path, repository_id: int, run_id: int, attempt: int, *,
                             mechanism: str = "UNKNOWN_MECHANISM",
                             compare_fn: Callable[[str, str], dict[str, Any]] | None = None,
@@ -171,7 +208,8 @@ def run_baseline_comparison(db_path: str | Path, repository_id: int, run_id: int
                 (repository_id, run_id, attempt, failed_github_job_id)).fetchone()
         else:
             failing_row = conn.execute("""SELECT * FROM job_execution
-                WHERE repository_id=? AND github_run_id=? AND attempt_number=? AND conclusion='failure'
+                WHERE repository_id=? AND github_run_id=? AND attempt_number=?
+                AND conclusion IN ('failure', 'timed_out')
                 ORDER BY github_job_id LIMIT 1""", (repository_id, run_id, attempt)).fetchone()
         if failing_row is None:
             raise InputError("Failing job not found for comparison")
@@ -206,7 +244,9 @@ def run_baseline_comparison(db_path: str | Path, repository_id: int, run_id: int
         cand_envs: dict[int, dict[str, Any]] = {}
         for row in cand_rows:
             cand = _row_to_candidate(row)
-            if (compare_fn is not None
+            if (compare_fn is not None and cand["conclusion"] == "success"
+                    and all(cand[key] == failing[key] for key in
+                            ("workflow_id", "branch", "job_identity", "matrix_signature"))
                     and failing.get("checkout_status") == "INSTRUMENTED_CHECKOUT"
                     and cand.get("checkout_status") == "INSTRUMENTED_CHECKOUT"
                     and failing.get("checked_out_sha") and cand.get("checked_out_sha")
@@ -231,7 +271,15 @@ def run_baseline_comparison(db_path: str | Path, repository_id: int, run_id: int
                      (comp_id, decision_id, failing["job_id"], selected_id,
                       ALGORITHM_VERSION, json.dumps(domains, sort_keys=True),
                       json.dumps([], sort_keys=True), now))
+        evidence_links = []
+        if selected_id is not None:
+            passing_row = next(row for row in cand_rows if row["github_job_id"] == selected_id)
+            passing = next(item for item in candidates if item["job_id"] == selected_id)
+            evidence_links = [
+                _comparison_citation(conn, comp_id, "failing", failing_row, None, now),
+                _comparison_citation(conn, comp_id, "passing", passing_row, passing["ancestry"], now),
+            ]
         record_audit_event(conn, repository_id, "BASELINE_DECIDED", ALGORITHM_VERSION,
                            decision_id, {"status": decision["status"], "selected_job_id": selected_id})
         return {"baseline_decision_id": decision_id, "comparison_result_id": comp_id,
-                "decision": decision, "domains": domains}
+                "decision": decision, "domains": domains, "evidence_links": evidence_links}

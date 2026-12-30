@@ -8,7 +8,8 @@ WORKDIR /app
 COPY pyproject.toml ./
 COPY traceroot/ ./traceroot/
 COPY fixtures/ ./fixtures/
-COPY scripts/pilot_snapshot.py ./scripts/pilot_snapshot.py
+COPY scripts/pilot_snapshot.py scripts/alert_check.py scripts/phase2_record.py ./scripts/
+COPY docs/phase2/expectations/ ./phase2/expectations/
 RUN pip install --no-cache-dir .
 
 # Non-root user for least privilege

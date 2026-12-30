@@ -1,0 +1,8 @@
+{
+  "installation_status": "REVOKED",
+  "max_open_work_items": 0,
+  "max_user_roles_remaining": 0,
+  "report_present": false,
+  "work_last_error": "INSTALLATION_REVOKED",
+  "work_status": "FAILED"
+}

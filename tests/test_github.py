@@ -14,8 +14,8 @@ class FakeTransport:
         self.calls.append((url, headers))
         if url.endswith("/repos/acme/widget"):
             return Response(200, b'{"id":42}', {})
-        if url.endswith("/actions/runs/9001"):
-            return Response(200, b'{"id":9001,"run_attempt":2,"conclusion":"success","repository":{"id":42}}', {})
+        if url.endswith("/actions/runs/9001/attempts/1"):
+            return Response(200, b'{"id":9001,"run_attempt":1,"conclusion":"failure","repository":{"id":42}}', {})
         if "/attempts/1/jobs?" in url:
             return Response(200, b'{"jobs":[{"id":1001,"run_id":9001,"name":"test","status":"completed","conclusion":"failure"}]}', {})
         if url.endswith("/actions/jobs/1001/logs"):
@@ -31,7 +31,7 @@ class GitHubTests(unittest.TestCase):
         transport = FakeTransport()
         result = GitHubClient("installation-secret", transport).collect_attempt("acme", "widget", 9001, 1)
         self.assertEqual(result["attempt_number"], 1)
-        self.assertEqual(result["conclusion"], "unknown")  # latest run is attempt 2
+        self.assertEqual(result["conclusion"], "failure")  # attempt 1, whatever later attempts did
         self.assertEqual(result["jobs"][0]["github_job_id"], 1001)
         self.assertIn("FAILED", result["jobs"][0]["log"])
         self.assertTrue(any("/attempts/1/jobs" in url for url, _ in transport.calls))

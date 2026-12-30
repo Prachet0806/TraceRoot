@@ -1,0 +1,70 @@
+# TraceRoot Phase 2 controlled test workflow.
+#
+# The committed value of scenario.txt selects the outcome of each push:
+#   pass       every job passes                                      (case 1)
+#   assertion  job "unit" fails a pytest assertion; others pass      (cases 2, 5)
+#   traceback  job "smoke" fails with an uncaught Python traceback   (case 3)
+#   rerun      job "unit" fails on attempt 1 and passes on reruns    (case 4)
+#   multijob   job "unit" fails a different assertion; others pass   (case 5)
+#   matrix     leg "a" of the shared-name "matrix-leg" job fails     (case 6)
+#
+# Before enabling: pin actions/checkout to the reviewed full commit SHA and
+# record this file's blob SHA in the Phase 2 case records.
+name: phase2-ci
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4  # replace with the reviewed full commit SHA
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check -q -r requirements-test.txt
+      - name: Run unit tests
+        run: .venv/bin/python -m pytest -q -rfE tests/test_unit.py
+
+  smoke:
+    name: smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4  # replace with the reviewed full commit SHA
+        with:
+          persist-credentials: false
+      - name: Run smoke entry point
+        run: python3 -m phase2pkg.smoke
+
+  matrix:
+    # Every leg deliberately shares this display name; GitHub assigns each leg
+    # its own job ID. Do not add matrix values to the name.
+    name: matrix-leg
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [a, b]
+    steps:
+      - uses: actions/checkout@v4  # replace with the reviewed full commit SHA
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check -q -r requirements-test.txt
+      - name: Run matrix tests
+        env:
+          PHASE2_SHARD: ${{ matrix.shard }}
+        run: .venv/bin/python -m pytest -q -rfE tests/test_matrix.py

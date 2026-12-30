@@ -1,0 +1,46 @@
+# Phase 2 staging overlay: TLS reverse proxy in front of the webhook/API server
+# and a worker that mints installation tokens from the GitHub App private key.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.staging.yml --profile github up -d --build
+#
+# Requirements (see docs/phase2/OWNER_CHECKLIST.md):
+#   * nginx/certs/server.crt and nginx/certs/server.key for the staging host name
+#   * .env with TRACEROOT_WEBHOOK_SECRET, TRACEROOT_GITHUB_APP_ID,
+#     TRACEROOT_GITHUB_INSTALLATION_ID, TRACEROOT_GITHUB_PRIVATE_KEY_FILE (host path),
+#     TRACEROOT_ALLOWED_REPOSITORY_IDS and TRACEROOT_ALLOWED_WORKFLOW_IDS
+#   * the private key file readable by container UID 1000 (for example chmod 0400,
+#     chown 1000) and stored outside the repository
+#
+# The API container keeps its loopback-only host port 127.0.0.1:8080 for
+# host-side health and alert checks; only nginx listens on public ports.
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - traceroot
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+
+  worker:
+    environment:
+      # Force the App-key path; a raw token in .env must not take precedence.
+      TRACEROOT_GITHUB_TOKEN: ""
+      TRACEROOT_GITHUB_APP_ID: ${TRACEROOT_GITHUB_APP_ID:?Set TRACEROOT_GITHUB_APP_ID in .env}
+      TRACEROOT_GITHUB_INSTALLATION_ID: ${TRACEROOT_GITHUB_INSTALLATION_ID:?Set TRACEROOT_GITHUB_INSTALLATION_ID in .env}
+      TRACEROOT_GITHUB_PRIVATE_KEY_PATH: /run/secrets/github_app_private_key
+      TRACEROOT_ALLOWED_WORKFLOW_IDS: ${TRACEROOT_ALLOWED_WORKFLOW_IDS:?Set TRACEROOT_ALLOWED_WORKFLOW_IDS in .env}
+      TRACEROOT_RECONCILE_INTERVAL_SECONDS: ${TRACEROOT_RECONCILE_INTERVAL_SECONDS:-900}
+      # Case 9 only: rate_limit_once:SECONDS. Leave empty otherwise.
+      TRACEROOT_PHASE2_FAULT: ${TRACEROOT_PHASE2_FAULT:-}
+    secrets:
+      - github_app_private_key
+
+secrets:
+  github_app_private_key:
+    file: ${TRACEROOT_GITHUB_PRIVATE_KEY_FILE:?Set TRACEROOT_GITHUB_PRIVATE_KEY_FILE to the host path of the App private key}

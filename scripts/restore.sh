@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 # restore.sh — Restore a TraceRoot backup archive.
 #
-# Usage (SQLite):
+# Usage:
 #   TRACEROOT_DB_PATH=/data/traceroot.sqlite3 bash scripts/restore.sh backup.sql.gz --confirm
-#
-# Usage (PostgreSQL):
-#   TRACEROOT_DATABASE_URL=postgres://... bash scripts/restore.sh backup.sql.gz --confirm
 #
 # --confirm is REQUIRED to prevent accidental overwrites.
 set -euo pipefail
@@ -22,21 +19,37 @@ if [[ "$CONFIRM" != "--confirm" ]]; then
     exit 1
 fi
 
-if [[ -n "${TRACEROOT_DATABASE_URL:-}" ]]; then
-    echo "[restore] PostgreSQL ← $ARCHIVE"
-    # Drop and recreate the target DB, then restore.
-    # Requires superuser or appropriate privileges.
-    DB_NAME=$(python3 -c "import urllib.parse,sys; u=urllib.parse.urlparse(sys.argv[1]); print(u.path.lstrip('/'))" "$TRACEROOT_DATABASE_URL")
-    psql --no-password "$TRACEROOT_DATABASE_URL" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='$DB_NAME' AND pid<>pg_backend_pid();" || true
-    gunzip -c "$ARCHIVE" | psql --no-password "$TRACEROOT_DATABASE_URL"
-    echo "[restore] done"
-elif [[ -n "${TRACEROOT_DB_PATH:-}" ]]; then
-    echo "[restore] SQLite $TRACEROOT_DB_PATH ← $ARCHIVE"
-    BAK="${TRACEROOT_DB_PATH}.bak.$(date -u +%Y%m%d_%H%M%SZ)"
-    [[ -f "$TRACEROOT_DB_PATH" ]] && mv "$TRACEROOT_DB_PATH" "$BAK" && echo "[restore] old DB moved to $BAK"
-    gunzip -c "$ARCHIVE" | sqlite3 "$TRACEROOT_DB_PATH"
-    echo "[restore] done"
-else
-    echo "[restore] ERROR: set TRACEROOT_DATABASE_URL or TRACEROOT_DB_PATH" >&2
+if [[ -z "${TRACEROOT_DB_PATH:-}" ]]; then
+    echo "[restore] ERROR: set TRACEROOT_DB_PATH" >&2
     exit 1
 fi
+
+echo "[restore] SQLite $TRACEROOT_DB_PATH ← $ARCHIVE"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Build and check the restored copy first; the live database is untouched until it is good.
+NEW="${TRACEROOT_DB_PATH}.restore.$$"
+trap 'rm -f "$NEW"' EXIT
+if [[ "$ARCHIVE" == *.sqlite3 ]]; then
+    # Binary snapshot written by backup.sh without the sqlite3 CLI (checks integrity itself).
+    "${PYTHON:-python3}" "$SCRIPT_DIR/pilot_snapshot.py" "$ARCHIVE" "$NEW"
+else
+    gunzip -t "$ARCHIVE"
+    gunzip -c "$ARCHIVE" | sqlite3 -bail "$NEW"
+fi
+"${PYTHON:-python3}" - "$NEW" <<'PY'
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+    sys.exit("[restore] ERROR: restored copy is corrupt")
+try:
+    conn.execute("SELECT version FROM schema_meta").fetchone()[0]
+except (sqlite3.Error, TypeError):
+    sys.exit("[restore] ERROR: archive does not contain a TraceRoot database")
+conn.close()
+PY
+if [[ -f "$TRACEROOT_DB_PATH" ]]; then
+    BAK="${TRACEROOT_DB_PATH}.bak.$(date -u +%Y%m%d_%H%M%SZ)"
+    mv "$TRACEROOT_DB_PATH" "$BAK" && echo "[restore] old DB moved to $BAK"
+fi
+mv "$NEW" "$TRACEROOT_DB_PATH"
+echo "[restore] done"

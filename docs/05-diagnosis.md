@@ -24,12 +24,23 @@ Lineage is a graph, not a count of citations. Record the raw capture/producer, e
 |---|---|---|
 | Factual observation | Direct attributable redacted span or typed field | Missing/expired source, parser uncertainty not disclosed |
 | Comparative fact | Eligible baseline decision and observed values on both sides with provenance | Unknown/incomparable side, unverified job attribution |
+| Immediate failure mechanism (`FAILED_STEP`) | A versioned rule identifies the failed check and its immediate mechanism in canonical log spans. Primary failed jobs must agree on the mechanism. A status job may be treated as a relay if its log names failed required jobs that match diagnosed job identities. | Missing or contradictory terminal context, unexplained jobs, or competing mechanisms. An HTTP error or a generic nonzero exit alone is insufficient. |
 | `INCONCLUSIVE` causal result | Failure observed but cause cannot be separated | This is the default when required causal inputs are absent |
-| `SUPPORTED_WITH_LIMITATIONS` causal result | Temporal precedence, confirmed direct mechanistic link, no decisive contradiction, explicit alternatives/confounds, and relevant domain evidence from both contexts | Link inferred only by model/path name, unknown checkout/ancestry, decisive alternative, unobserved critical domain |
+| `SUPPORTED_WITH_LIMITATIONS` change attribution | Temporal precedence, confirmed direct mechanistic link, no decisive contradiction, explicit alternatives/confounds, and relevant domain evidence from both contexts | Link inferred only by model/path name, unknown checkout/ancestry, decisive alternative, unobserved critical domain |
 | `STRONGLY_SUPPORTED` | All supported conditions **plus** a versioned, independently produced contrast or intervention that distinguishes the leading cause from material alternatives; no unresolved material confound or critical missing domain | Mere single change, narrow window, stack frame, passing rerun, duplicate evidence lineage or undocumented discriminator |
 | `REPRODUCED` | Controlled reproduction or intervention with its own protocol, environment and result evidence | Unavailable in MVP unless external qualified evidence is reviewed under a later rule |
 
+An immediate mechanism can receive `SUPPORTED_WITH_LIMITATIONS` from the failed job's evidence. It leaves attribution to a triggering change or underlying systemic cause open. The passing-run eligibility and comparison requirements continue to apply to change attribution.
+
 For the initial release, the verifier may publish factual and comparative claims and `INCONCLUSIVE` or `SUPPORTED_WITH_LIMITATIONS` causal language. `STRONGLY_SUPPORTED` is feature-gated off until a rule-version review defines allowed discriminator classes with positive and negative fixtures. A model score never changes the result. Do not rewrite `SUPPORTED_WITH_LIMITATIONS` as “caused” in report prose.
+
+TraceRoot can link a runner step, an actionable diagnostic, and a nonzero exit or failed-action marker in the same step. It cites those three log locations. A generic timeout, error code, or conflicting diagnostics do not establish an immediate mechanism. Existing format recognizers provide coverage where logs lack the generic runner markers. A message the step carried on after is not linked to the failure.
+
+General tool rules (`traceroot/tool_errors.py`) read the failed step's own output for type-check and lint errors, failed pre-commit hooks, failing tests, coverage below its minimum, uncaught exceptions, Git, download or network failures, some build errors, and a check's own message when that message is its whole output. They stay silent if the command tolerates errors, unrecognized output follows the tool's report, or a step has more than three distinct errors or more than one explanation.
+
+When terminal log markers are missing, TraceRoot can use a GitHub Actions step's recorded failure outcome. It cites the stored step record and the in-window diagnostic. Lines in the API's rounded boundary seconds or overlapping another step are excluded. Missing timings for active steps, multiple failed steps, and opaque or conflicting diagnostics leave the failure unresolved.
+
+Passing-run claims cite both immutable, redacted job-input snapshots, linked to the failing and passing job IDs. The passing input records the ancestry used by the comparator. Missing domains stay unknown. A stored decision lacking an available citation on either side cannot publish a comparison claim.
 
 ## Confound and independence procedure
 

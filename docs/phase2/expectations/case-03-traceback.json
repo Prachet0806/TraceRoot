@@ -1,0 +1,13 @@
+{
+  "conclusion": "failure",
+  "failed_job_count": 1,
+  "installation_status": "ACTIVE",
+  "job_count": 4,
+  "max_work_attempts": 1,
+  "min_citations": 1,
+  "observation_kinds": [
+    "PYTHON_TRACEBACK"
+  ],
+  "report_present": true,
+  "work_status": "COMPLETED"
+}

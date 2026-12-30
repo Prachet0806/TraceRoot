@@ -2,14 +2,17 @@
 """alert_check.py — Lightweight health probe for TraceRoot; outputs Prometheus-compatible JSON.
 
 Usage:
-    python scripts/alert_check.py [--url http://localhost:8080] [--lag-minutes 15] [--operator-token TOKEN]
+    python scripts/alert_check.py [--url http://localhost:8080] [--lag-minutes 15] [--db-path PATH]
 
-Exits 0 if healthy, 1 if any alert fires.
+The optional authenticated API probe reads a user bearer token (created with
+``traceroot create-token``) from TRACEROOT_ALERT_API_TOKEN; it is never taken
+from the command line. Exits 0 if healthy, 1 if any alert fires.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 import time
@@ -31,7 +34,12 @@ def _check_healthz(base_url: str) -> dict[str, Any]:
 
 
 def _check_queue_lag(db_path: str | None, lag_minutes: int) -> dict[str, Any]:
-    """Counts PENDING/IN_PROGRESS items older than lag_minutes (SQLite only)."""
+    """Counts overdue PENDING items and expired IN_PROGRESS leases (SQLite only).
+
+    work_item has no creation time: a PENDING item is stale when its not_before
+    is more than lag_minutes in the past, and an IN_PROGRESS item is stuck when
+    its lease expired more than lag_minutes ago without being reclaimed.
+    """
     if not db_path:
         return {"skip": True, "reason": "no TRACEROOT_DB_PATH"}
     p = Path(db_path)
@@ -39,19 +47,34 @@ def _check_queue_lag(db_path: str | None, lag_minutes: int) -> dict[str, Any]:
         return {"skip": True, "reason": "db file not found"}
     threshold = int(time.time()) - lag_minutes * 60
     try:
-        with sqlite3.connect(str(p), timeout=5) as conn:
-            count = conn.execute(
-                "SELECT COUNT(*) FROM work_item WHERE status IN ('PENDING','IN_PROGRESS') AND created_at < ?",
+        conn = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True, timeout=5)
+        try:
+            stale = conn.execute(
+                "SELECT COUNT(*) FROM work_item WHERE status='PENDING' AND not_before < ?",
                 (threshold,),
             ).fetchone()[0]
-        return {"stale_items": count, "lag_minutes": lag_minutes, "ok": count == 0}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+            stuck = conn.execute(
+                "SELECT COUNT(*) FROM work_item WHERE status='IN_PROGRESS' AND lease_until < ?",
+                (threshold,),
+            ).fetchone()[0]
+            pending = conn.execute(
+                "SELECT COUNT(*) FROM work_item WHERE status='PENDING'").fetchone()[0]
+            failed = conn.execute(
+                "SELECT COUNT(*) FROM work_item WHERE status='FAILED'").fetchone()[0]
+            revoked = conn.execute(
+                "SELECT COUNT(*) FROM repository WHERE installation_status!='ACTIVE'").fetchone()[0]
+        finally:
+            conn.close()
+        return {"stale_items": stale, "stuck_leases": stuck, "pending_total": pending,
+                "failed_total": failed, "revoked_repositories": revoked,
+                "lag_minutes": lag_minutes, "ok": stale == 0 and stuck == 0}
+    except sqlite3.Error as exc:
+        return {"ok": False, "error": type(exc).__name__}
 
 
 def _check_api_repositories(base_url: str, token: str) -> dict[str, Any]:
     if not token:
-        return {"skip": True, "reason": "no operator token"}
+        return {"skip": True, "reason": "no TRACEROOT_ALERT_API_TOKEN"}
     req = urllib.request.Request(
         f"{base_url}/api/v1/repositories",
         headers={"Authorization": f"Bearer {token}"},
@@ -61,25 +84,23 @@ def _check_api_repositories(base_url: str, token: str) -> dict[str, Any]:
             body = json.loads(resp.read(32768))
             return {"ok": resp.status == 200, "repository_count": len(body.get("items", []))}
     except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": type(exc).__name__}
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="TraceRoot health alert check")
     ap.add_argument("--url", default=DEFAULT_URL)
     ap.add_argument("--lag-minutes", type=int, default=DEFAULT_LAG_MINUTES)
-    ap.add_argument("--operator-token", default="")
     ap.add_argument("--db-path", default="")
     args = ap.parse_args()
 
-    import os
     db_path = args.db_path or os.environ.get("TRACEROOT_DB_PATH", "")
-    op_token = args.operator_token or os.environ.get("TRACEROOT_OPERATOR_TOKEN", "")
+    api_token = os.environ.get("TRACEROOT_ALERT_API_TOKEN", "")
 
     checks = {
         "healthz": _check_healthz(args.url),
         "queue_lag": _check_queue_lag(db_path, args.lag_minutes),
-        "api_repositories": _check_api_repositories(args.url, op_token),
+        "api_repositories": _check_api_repositories(args.url, api_token),
     }
 
     alerts: list[str] = []

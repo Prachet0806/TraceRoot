@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "decision": "NOT_REVIEWED",
+  "rule_version": null,
+  "corpus_sha256": null,
+  "reviewers": [],
+  "allowed_discriminator_classes": [],
+  "notes": "Two reviewers independent of the rule author must approve a versioned discriminator rule, its positive and negative fixtures, and this corpus hash before STRONGLY_SUPPORTED is implemented or enabled."
+}

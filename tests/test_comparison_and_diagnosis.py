@@ -5,10 +5,11 @@ import unittest
 from pathlib import Path
 
 from traceroot.comparison import evaluate_domain_comparison, run_baseline_comparison
-from traceroot.core import ConflictError, InputError, get_report, register_repository, set_repository_policy
+from traceroot.core import get_report, register_repository
 from traceroot.core import ingest_fixture
 from traceroot.diagnosis import publish_diagnosis_revision
-from traceroot.knowledge import create_issue, invoke_bounded_model, review_issue_mapping
+from traceroot.core import delete_evidence, get_cited_lines
+from traceroot.knowledge import create_issue
 
 
 class ComparisonAndDiagnosisTests(unittest.TestCase):
@@ -88,28 +89,22 @@ class ComparisonAndDiagnosisTests(unittest.TestCase):
         self.assertEqual(rev2["revision"], 2)
         self.assertEqual(rev2["disposition"], "INCONCLUSIVE")
         self.assertEqual(get_report(self.db, 42, 101, 1)["revision"], 2)
+        claim = next(claim for claim in rev2["claims"] if claim["claim_type"] == "COMPARATIVE")
+        self.assertEqual({link["side"] for link in claim["evidence_links"]}, {"failing", "passing"})
+        for link in claim["evidence_links"]:
+            content = get_cited_lines(self.db, link["evidence_version_id"], link["content_hash"], **link["span"])
+            self.assertIn(f'"github_job_id": {link["job_id"]}', content)
+            self.assertIn('"checkout_status": "INSTRUMENTED_CHECKOUT"', content)
+        passing = next(link for link in claim["evidence_links"] if link["side"] == "passing")
+        self.assertEqual(delete_evidence(self.db, passing["evidence_version_id"]), 1)
+        self.assertEqual(next(row for row in get_report(self.db, 42, 101, 1)["claims"]
+                              if row["claim_type"] == "COMPARATIVE")["strength"], "UNSUPPORTED")
+        reviewed = publish_diagnosis_revision(self.db, 42, 101, 1,
+                                             baseline_decision_id=cmp_res["baseline_decision_id"])
+        self.assertFalse(any(row["claim_type"] == "COMPARATIVE" for row in reviewed["claims"]))
 
-    def test_issue_review_and_model_gateway_opt_in_and_budget(self) -> None:
-        repo = register_repository(self.db, 42, "acme", "widget")
-        with self.assertRaises(InputError):
-            invoke_bounded_model(self.db, 42, "analyze", lambda p: {"hyp": p})
-
-        set_repository_policy(self.db, repo["repository_uuid"], model_opt_in=True)
-        with self.assertRaises(InputError):
-            invoke_bounded_model(self.db, 42, "analyze", lambda p: {"hyp": p},
-                                 requested_tools=["shell_exec"])
-
-        res = invoke_bounded_model(self.db, 42, "token=ghp_123456789012345678901234",
-                                   lambda p: {"seen": p})
-        self.assertEqual(res["status"], "COMPLETED")
-        self.assertNotIn("ghp_123456789012345678901234", res["hypotheses"]["seen"])
-
-        def boom(_: str) -> dict:
-            raise RuntimeError("provider down")
-
-        failed = invoke_bounded_model(self.db, 42, "analyze", boom)
-        self.assertEqual(failed["status"], "OUTCOME_UNKNOWN")
-
+    def test_create_issue(self) -> None:
+        register_repository(self.db, 42, "acme", "widget")
         issue = create_issue(self.db, 42, "Dependency regression")
         self.assertTrue(issue["issue_id"])
 

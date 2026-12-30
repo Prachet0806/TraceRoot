@@ -10,8 +10,9 @@ repositories only when the numeric `workflow_id` is in
 `TRACEROOT_ALLOWED_WORKFLOW_IDS`. An empty or malformed allowlist fails closed.
 Webhook intake, reconciliation and manual collection share this gate; workers
 re-fetch the attempt and verify its workflow ID. The report parser recognizes
-Python tracebacks and pytest `FAILED` lines in bounded job logs. Unknown formats
-produce an inconclusive report.
+the Python, TypeScript, and JavaScript formats listed in
+[CI log observation coverage](LOG_FORMAT_COVERAGE.md). Unknown formats produce
+an inconclusive report.
 
 Local unauthenticated fixtures may omit workflow metadata; live GitHub
 collection cannot. Phase 1 does not claim checkout identity, job-level JUnit
@@ -75,7 +76,9 @@ cannot deliver webhooks to it directly.
 The app-key flow reads `TRACEROOT_GITHUB_APP_ID`,
 `TRACEROOT_GITHUB_INSTALLATION_ID`, and
 `TRACEROOT_GITHUB_PRIVATE_KEY_PATH` from a host process. The Compose worker
-profile uses the supplied token path and does not mount a private key.
+profile in `docker-compose.yml` uses the supplied token. For staging, the
+`docker-compose.staging.yml` overlay mounts the App private key as a Compose
+secret and adds a TLS proxy; see [the Phase 2 owner checklist](phase2/OWNER_CHECKLIST.md).
 
 ## Local authenticated API bootstrap
 

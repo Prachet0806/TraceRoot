@@ -33,7 +33,10 @@ rendered run.
 TraceRoot produces evidence-linked reports for failed GitHub Actions attempts. The
 current target is a **locally runnable v1.2 pilot**. Start with the
 [pilot runbook](docs/LOCAL_PILOT.md), then see the
-[implementation status](IMPLEMENTATION_STATUS.md).
+[implementation status](IMPLEMENTATION_STATUS.md) and
+[CI log format coverage](docs/LOG_FORMAT_COVERAGE.md). The
+[E0 benchmark runbook](docs/E0_RUNBOOK.md) and
+[pilot study protocol](docs/PILOT_STUDY.md) describe the evaluation workflow.
 
 ## Local pilot
 
@@ -42,7 +45,7 @@ supplied installation token. It verifies webhook signatures, deduplicates
 delivery, queues collection in SQLite, redacts stored text, and publishes
 deterministic JSON/Markdown reports. The code also includes an authenticated
 report API, conservative push/same-branch comparison, revision snapshots,
-job-evidence submission, and a bounded model gateway. These paths have local
+job-evidence submission, and per-repository evidence retention. These paths have local
 fixture tests, but the redactor and external integrations are **not qualified
 for real private CI data**.
 
@@ -61,10 +64,15 @@ value or release safety.
 The `compare-fixture` command exercises the push/same-branch policy with
 `fixtures/baseline-push.json`; `run-comparison` persists a comparison for
 stored attempts and `publish-revision` publishes its report revision.
+`run-comparison` can only select a passing run when the repository is registered,
+GitHub credentials are configured (it checks commit order through the API), and
+both jobs submitted a checkout attestation.
 
 `delete-evidence EVIDENCE_ID --reason PRIVACY_REQUEST` removes local evidence
 text and invalidates its derivatives. A production deletion workflow must also
-cover backups, indexes, provider copies, and audit retention.
+cover backups, indexes, provider copies, and audit retention. The worker deletes
+evidence older than each repository's `retention_days` (90 by default, see
+`set-policy`) when it starts and once a day.
 
 For a controlled GitHub pilot, configure `TRACEROOT_GITHUB_APP_ID`, `TRACEROOT_GITHUB_INSTALLATION_ID`, `TRACEROOT_GITHUB_PRIVATE_KEY_PATH`, and `TRACEROOT_WEBHOOK_SECRET` in the process environment. The app rotates installation tokens in memory. For local experiments, `TRACEROOT_GITHUB_TOKEN` can supply a short-lived installation token instead. Do not put credentials in fixtures or command arguments. Then run:
 

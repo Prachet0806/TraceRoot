@@ -1,0 +1,12 @@
+{
+  "conclusion": "failure",
+  "failed_job_count": 1,
+  "installation_status": "ACTIVE",
+  "job_count": 4,
+  "min_citations": 1,
+  "observation_kinds": [
+    "PYTEST_FAILURE"
+  ],
+  "report_present": true,
+  "work_status": "COMPLETED"
+}

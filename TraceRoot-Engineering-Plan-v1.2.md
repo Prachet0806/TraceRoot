@@ -1,7 +1,11 @@
 # TraceRoot — engineering plan v1.2
 
-**Date:** 27 November 2026  
-**Status:** Focused implementation plan; P0 contracts are drafted, GitHub integration experiments remain open  
+**Date:** 27 November 2026
+
+**Updated:** 8 December 2026
+
+**Status:** Evaluation-first plan. Benchmark and live GitHub proof are pending.
+
 **Design issues and proof:** [Issue register](docs/Issue-Register.md)
 
 ## Product hypothesis
@@ -18,13 +22,18 @@ Do not promote a plausible model narrative to a diagnosis. Every later subsystem
 
 ## Release slices
 
+Freeze the benchmark protocol and run the development comparison before expanding the diagnosis pipeline. Use the existing evidence path for corpus collection and a controlled live pilot. [Evaluation](docs/07-evaluation.md) defines the four benchmark arms and numeric release gates.
+
 | Slice | Included | Exit evidence |
 |---|---|---|
+| E0: evaluation first | Label 150–300 real failed public GitHub Actions runs, split by incident family, and build the regex-only, last-200-lines LLM, TraceRoot, and passing-run ablation runners | Freeze the protocol and holdout. Publish a development scorecard before expanding diagnosis scope. |
 | P0: evidence path | One installed repository and allowlisted workflow; completed run/attempt/job metadata; bounded redacted logs and annotations; Python traceback and pytest-log parsing; conservative within-job grouping; deterministic JSON/Markdown report; CLI retrieval; durable job skeleton | Real success and failure collected without cross-attempt mixing; all claims cite redacted spans; unknown inputs remain unknown; failure and retry fixtures pass |
-| P1: comparison | Explicit baseline eligibility, verified or qualified checkout identity, per-job selection, selected environment/dependency fields, same-SHA path | Labelled eligible/ineligible cases, abstention on unknown ancestry, no unsupported “unchanged” claim |
+| P1: comparison | Explicit baseline eligibility, verified or qualified checkout identity, per-job selection, selected environment/dependency fields, same-SHA path | Labelled eligible and ineligible cases, evidence-linked claims and abstention on unknown ancestry. Comparative RCA must pass the passing-run ablation gate. |
 | P2: diagnostic value | Bounded regression-window analysis, additional parser fixtures, cross-job relation only if measured benefit | Paired evaluation shows useful gain and reports confident-but-wrong cases |
 | P3: extensions | Issue recurrence, structured memory and bounded model investigation only after separate value and security gates | Incremental evaluation, policy and recovery qualification |
 | Later | Dashboard, GitHub step-summary delivery, reproduction, other CI/language ecosystems | Separate decision record |
+
+**Out of scope for this release:** automated fix generation, draft fix PRs, and reruns to validate proposed fixes.
 
 P0 does **not** require a complete multi-tenant dashboard, issue lifecycle, repository memory, or AI agent. The service still enforces repository ownership, authentication, redaction, retention and deletion for the data it collects. A single-tenant pilot deployment may simplify tenant administration but cannot skip isolation checks in the API and data model.
 
@@ -65,4 +74,4 @@ This overview controls release scope. The focused contracts below control implem
 
 ## Immediate decisions
 
-P0 can implement the metadata/log/report path now. Before enabling JUnit attribution or ancestry-based baseline selection, complete the live fixtures listed in [Evidence](docs/03-evidence.md). Before publishing causal strength above `SUPPORTED_WITH_LIMITATIONS`, complete the counterexample corpus in [Diagnosis](docs/05-diagnosis.md). Before external release, complete [API and security](docs/06-api-security.md) and [Evaluation](docs/07-evaluation.md) gates.
+Start with the labelled dataset, benchmark runners, and development scorecard. Limit parallel implementation to evidence collection and the controlled live pilot. Before enabling JUnit attribution or ancestry-based baseline selection, complete the live fixtures listed in [Evidence](docs/03-evidence.md). Before publishing causal strength above `SUPPORTED_WITH_LIMITATIONS`, complete the counterexample corpus in [Diagnosis](docs/05-diagnosis.md). Before external release, complete [API and security](docs/06-api-security.md) and [Evaluation](docs/07-evaluation.md) gates.

@@ -34,7 +34,10 @@ The [Phase 1 workflow shape](LOCAL_PILOT.md#supported-phase-1-workflow) is the i
 
 GitHub's webhook guidance requires prompt 2xx acknowledgement. Failed webhook
 deliveries are not automatically retried, so reconciliation and operator
-redelivery are both part of recovery. The collector uses the attempt-specific
+redelivery are both part of recovery. The documented scan window: each
+reconciliation scan covers the newest 300 completed runs of the repository
+(30 per page, 10 pages), and the staging worker scans every
+`TRACEROOT_RECONCILE_INTERVAL_SECONDS` (900 s by default). The collector uses the attempt-specific
 jobs API and Actions read permission.
 
 ## Controlled run matrix
@@ -71,3 +74,8 @@ staging endpoint. Engineering owns the collector, queue, evidence and API
 tests. A reviewer independent of the implementation checks the ten sanitized
 case records and the negative security cases. Phase 3 depends on the exact
 attempt/job identities and checkout provenance produced here.
+
+Engineering readiness per package and case is tracked in
+[phase2/READINESS.md](phase2/READINESS.md). The owner's ordered steps, the
+sample test repository and the case recorder usage are in
+[phase2/OWNER_CHECKLIST.md](phase2/OWNER_CHECKLIST.md).

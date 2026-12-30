@@ -1,0 +1,325 @@
+{
+  "schema_version": 1,
+  "rule_freeze": {
+    "build_freeze_sha256": "5017fbadbb279659f173c2870f0c584774c7f51cf2009c4acb1db1cef75d0c6d",
+    "frozen_at": "2026-12-10T05:23:55Z"
+  },
+  "policy": "Every mechanism rule must list the public runs that informed it. Repositories listed here are forced into the development split. Rules written after the freeze must use provenance DEVELOPMENT_SPLIT and cite development case IDs only. PRE_FREEZE_UNRECORDED rules make the contamination check UNVERIFIED unless held-out runs postdate the rule freeze.",
+  "rules": [
+    {
+      "rule_id": "step-diagnostic-exit",
+      "provenance": "PRE_FREEZE_UNRECORDED",
+      "sources": [
+        {
+          "repository": "vitest-dev/vitest",
+          "run_id": 52606226505
+        },
+        {
+          "repository": "babel/babel",
+          "run_id": 51726367174
+        }
+      ],
+      "notes": "Narrowed 2026-12-30 after wrong claims on these two runs (eval-work/fresh30). Earlier sources unrecorded."
+    },
+    {
+      "rule_id": "structured-failed-step",
+      "provenance": "PRE_FREEZE_UNRECORDED",
+      "sources": [
+        {
+          "repository": "vitest-dev/vitest",
+          "run_id": 52606226505
+        },
+        {
+          "repository": "babel/babel",
+          "run_id": 51726367174
+        }
+      ],
+      "notes": "Narrowed 2026-12-30 after wrong claims on these two runs (eval-work/fresh30). Earlier sources unrecorded."
+    },
+    {
+      "rule_id": "timed-step-diagnostic",
+      "provenance": "PRE_FREEZE_UNRECORDED",
+      "sources": [
+        {
+          "repository": "vitest-dev/vitest",
+          "run_id": 52606226505
+        },
+        {
+          "repository": "babel/babel",
+          "run_id": 51726367174
+        }
+      ],
+      "notes": "Narrowed 2026-12-30 after wrong claims on these two runs (eval-work/fresh30). Earlier sources unrecorded."
+    },
+    {
+      "rule_id": "required-checkbox",
+      "provenance": "PRE_FREEZE_UNRECORDED",
+      "sources": [],
+      "notes": ""
+    },
+    {
+      "rule_id": "setup-python-unavailable",
+      "provenance": "PRE_FREEZE_UNRECORDED",
+      "sources": [],
+      "notes": ""
+    },
+    {
+      "rule_id": "mypy-incompatible-override",
+      "provenance": "PRE_FREEZE_UNRECORDED",
+      "sources": [],
+      "notes": ""
+    },
+    {
+      "rule_id": "mypy-hook-type-error",
+      "provenance": "PRE_FREEZE_UNRECORDED",
+      "sources": [],
+      "notes": ""
+    },
+    {
+      "rule_id": "sphinx-linkcheck-warnings",
+      "provenance": "PRE_FREEZE_UNRECORDED",
+      "sources": [],
+      "notes": ""
+    },
+    {
+      "rule_id": "pytest-exception-mismatch",
+      "provenance": "PRE_FREEZE_UNRECORDED",
+      "sources": [],
+      "notes": ""
+    },
+    {
+      "rule_id": "pytest-setup-exception",
+      "provenance": "PRE_FREEZE_UNRECORDED",
+      "sources": [],
+      "notes": ""
+    },
+    {
+      "rule_id": "ruff-format-check",
+      "provenance": "PRE_FREEZE_UNRECORDED",
+      "sources": [],
+      "notes": ""
+    },
+    {
+      "rule_id": "native-wheel-missing-header",
+      "provenance": "PRE_FREEZE_UNRECORDED",
+      "sources": [],
+      "notes": ""
+    },
+    {
+      "rule_id": "npm-audit-threshold",
+      "provenance": "PRE_FREEZE_UNRECORDED",
+      "sources": [],
+      "notes": ""
+    },
+    {
+      "rule_id": "dependabot-unresolvable-fix",
+      "provenance": "PRE_FREEZE_UNRECORDED",
+      "sources": [
+        {
+          "repository": "nestjs/nest",
+          "run_id": 52674230813
+        },
+        {
+          "repository": "nodejs/undici",
+          "run_id": 52676743707
+        }
+      ],
+      "notes": "Extended 2026-12-30 from the 26-run practice set (eval-work/fresh30)."
+    },
+    {
+      "rule_id": "checker-reported-errors",
+      "provenance": "DEVELOPMENT_SPLIT",
+      "sources": [
+        {
+          "repository": "encode/httpx",
+          "run_id": 51636232316
+        },
+        {
+          "repository": "pydantic/pydantic",
+          "run_id": 52619203209
+        },
+        {
+          "repository": "astral-sh/ruff",
+          "run_id": 52657121738
+        },
+        {
+          "repository": "sphinx-doc/sphinx",
+          "run_id": 52657266344
+        },
+        {
+          "repository": "aio-libs/aiohttp",
+          "run_id": 52395163978
+        },
+        {
+          "repository": "home-assistant/core",
+          "run_id": 52689600374
+        },
+        {
+          "repository": "withastro/astro",
+          "run_id": 52623231561
+        },
+        {
+          "repository": "django/django",
+          "run_id": 52689660012
+        },
+        {
+          "repository": "withastro/astro",
+          "run_id": 52623231173
+        }
+      ],
+      "notes": "Written 2026-12-30 from the 31-run practice set (eval-work/pilot30). Extended 2026-12-30 from the 26-run practice set (eval-work/fresh30)."
+    },
+    {
+      "rule_id": "hook-modified-files",
+      "provenance": "DEVELOPMENT_SPLIT",
+      "sources": [
+        {
+          "repository": "psf/requests",
+          "run_id": 52341538408
+        },
+        {
+          "repository": "fastapi/fastapi",
+          "run_id": 52509018924
+        }
+      ],
+      "notes": "Written 2026-12-30 from the 31-run practice set (eval-work/pilot30)."
+    },
+    {
+      "rule_id": "test-runner-reported-error",
+      "provenance": "DEVELOPMENT_SPLIT",
+      "sources": [
+        {
+          "repository": "pytest-dev/pytest",
+          "run_id": 52489257254
+        },
+        {
+          "repository": "typescript-eslint/typescript-eslint",
+          "run_id": 52617981816
+        },
+        {
+          "repository": "vitejs/vite",
+          "run_id": 52662219326
+        },
+        {
+          "repository": "prettier/prettier",
+          "run_id": 52678188988
+        },
+        {
+          "repository": "jestjs/jest",
+          "run_id": 52640689585
+        },
+        {
+          "repository": "webpack/webpack",
+          "run_id": 52665718564
+        },
+        {
+          "repository": "pydantic/pydantic",
+          "run_id": 52566964523
+        },
+        {
+          "repository": "scikit-learn/scikit-learn",
+          "run_id": 52650654069
+        },
+        {
+          "repository": "TanStack/query",
+          "run_id": 52613457505
+        }
+      ],
+      "notes": "Written 2026-12-30 from the 31-run practice set (eval-work/pilot30). Extended 2026-12-30 from the 26-run practice set (eval-work/fresh30)."
+    },
+    {
+      "rule_id": "uncaught-exception",
+      "provenance": "DEVELOPMENT_SPLIT",
+      "sources": [
+        {
+          "repository": "microsoft/playwright",
+          "run_id": 52658964670
+        },
+        {
+          "repository": "mochajs/mocha",
+          "run_id": 52600858154
+        },
+        {
+          "repository": "typescript-eslint/typescript-eslint",
+          "run_id": 52536062538
+        }
+      ],
+      "notes": "Written 2026-12-30 from the 31-run practice set (eval-work/pilot30)."
+    },
+    {
+      "rule_id": "external-access-failed",
+      "provenance": "DEVELOPMENT_SPLIT",
+      "sources": [
+        {
+          "repository": "fastapi/fastapi",
+          "run_id": 52552673447
+        },
+        {
+          "repository": "trpc/trpc",
+          "run_id": 52686712794
+        },
+        {
+          "repository": "nestjs/nest",
+          "run_id": 52568171588
+        }
+      ],
+      "notes": "Written 2026-12-30 from the 31-run practice set (eval-work/pilot30). Extended 2026-12-30 from the 26-run practice set (eval-work/fresh30)."
+    },
+    {
+      "rule_id": "build-reported-errors",
+      "provenance": "DEVELOPMENT_SPLIT",
+      "sources": [
+        {
+          "repository": "scrapy/scrapy",
+          "run_id": 52675758725
+        },
+        {
+          "repository": "sphinx-doc/sphinx",
+          "run_id": 52654391399
+        }
+      ],
+      "notes": "Written 2026-12-30 from the 31-run practice set (eval-work/pilot30)."
+    },
+    {
+      "rule_id": "hook-reported-errors",
+      "provenance": "DEVELOPMENT_SPLIT",
+      "sources": [
+        {
+          "repository": "tox-dev/tox",
+          "run_id": 51788927219
+        }
+      ],
+      "notes": "Written 2026-12-30 from the 26-run practice set (eval-work/fresh30)."
+    },
+    {
+      "rule_id": "coverage-below-minimum",
+      "provenance": "DEVELOPMENT_SPLIT",
+      "sources": [
+        {
+          "repository": "python-attrs/attrs",
+          "run_id": 52337349084
+        }
+      ],
+      "notes": "Written 2026-12-30 from the 26-run practice set (eval-work/fresh30)."
+    },
+    {
+      "rule_id": "check-reported-problem",
+      "provenance": "DEVELOPMENT_SPLIT",
+      "sources": [
+        {
+          "repository": "matplotlib/matplotlib",
+          "run_id": 52681859088
+        },
+        {
+          "repository": "remix-run/react-router",
+          "run_id": 51176960874
+        },
+        {
+          "repository": "scikit-learn/scikit-learn",
+          "run_id": 52643945097
+        }
+      ],
+      "notes": "Written 2026-12-30 from the 26-run practice set (eval-work/fresh30)."
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "purpose": "Candidate public repositories for the E0 corpus. Review before discovery: confirm each uses GitHub Actions push workflows on a default branch and has recent failures.",
+  "target_runs": 200,
+  "per_repo": 10,
+  "held_out_after": null,
+  "repositories": {
+    "python": [
+      "pallets/flask",
+      "pallets/click",
+      "psf/requests",
+      "encode/httpx",
+      "pydantic/pydantic",
+      "python-poetry/poetry",
+      "pytest-dev/pytest",
+      "fastapi/fastapi",
+      "astral-sh/ruff",
+      "python/mypy",
+      "sphinx-doc/sphinx",
+      "aio-libs/aiohttp",
+      "pypa/pip",
+      "scrapy/scrapy"
+    ],
+    "typescript": [
+      "typescript-eslint/typescript-eslint",
+      "vitejs/vite",
+      "prettier/prettier",
+      "trpc/trpc",
+      "colinhacks/zod",
+      "microsoft/playwright"
+    ],
+    "javascript": [
+      "eslint/eslint",
+      "jestjs/jest",
+      "axios/axios",
+      "expressjs/express",
+      "webpack/webpack",
+      "mochajs/mocha"
+    ]
+  },
+  "notes": "Repositories named in rule_sources.json are forced into development. Large monorepos may hit the 2 MB log limit; keep them but expect PARTIAL evidence."
+}

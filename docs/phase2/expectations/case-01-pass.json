@@ -1,0 +1,9 @@
+{
+  "conclusion": "success",
+  "failed_job_count": 0,
+  "job_count": 4,
+  "max_work_attempts": 1,
+  "min_webhook_deliveries": 1,
+  "report_present": true,
+  "work_status": "COMPLETED"
+}

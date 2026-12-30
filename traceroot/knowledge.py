@@ -1,18 +1,17 @@
-"""Issue recurrence tracking and bounded, opt-in model gateway."""
+"""Issue recurrence tracking and the benchmark's bounded model adapter."""
 
 from __future__ import annotations
 
 import json
-import os
 import time
 import urllib.error
 import urllib.request
 import uuid
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Mapping, Protocol
 
-from .core import ConflictError, InputError, _connect, _digest, record_audit_event, redact
+from .core import InputError, _connect, record_audit_event, redact
 from .github import Response, _NoRedirect
 
 
@@ -48,34 +47,6 @@ class UrlModelTransport:
             raise InputError("Model provider request failed") from exc
 
 
-class GeminiModelAdapter:
-    """Bounded Gemini generateContent adapter returning structured hypothesis JSON."""
-
-    def __init__(self, api_key: str, model: str = "gemini-2.5-flash",
-                 transport: ModelTransport | None = None) -> None:
-        if not api_key or "\n" in api_key or "\r" in api_key:
-            raise InputError("Gemini API key is required")
-        self.api_key = api_key
-        self.model = model
-        self._transport = transport or UrlModelTransport()
-
-    def __call__(self, redacted_prompt: str) -> dict[str, Any]:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
-        resp = self._transport.post_json(
-            url,
-            {"x-goog-api-key": self.api_key},
-            {
-                "contents": [{"parts": [{"text": redacted_prompt}]}],
-                "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
-            },
-        )
-        if resp.status != 200:
-            raise InputError(f"Gemini API returned HTTP {resp.status}")
-        data = json.loads(resp.body)
-        text = data["candidates"][0]["content"]["parts"][0]["text"]
-        return json.loads(text)
-
-
 class OpenAIModelAdapter:
     """Bounded OpenAI Chat Completions adapter returning structured hypothesis JSON."""
 
@@ -88,6 +59,13 @@ class OpenAIModelAdapter:
         self._transport = transport or UrlModelTransport()
 
     def __call__(self, redacted_prompt: str) -> dict[str, Any]:
+        data = self.complete(
+            "Return JSON hypotheses only; cite redacted evidence only.", redacted_prompt)
+        return json.loads(data["choices"][0]["message"]["content"])
+
+    def complete(self, system: str, redacted_prompt: str, *,
+                 max_completion_tokens: int | None = None) -> dict[str, Any]:
+        """Run a JSON completion, retaining provider usage for evaluation."""
         resp = self._transport.post_json(
             "https://api.openai.com/v1/chat/completions",
             {"Authorization": f"Bearer {self.api_key}"},
@@ -96,30 +74,16 @@ class OpenAIModelAdapter:
                 "temperature": 0.0,
                 "response_format": {"type": "json_object"},
                 "messages": [
-                    {"role": "system", "content": "Return JSON hypotheses only; cite redacted evidence only."},
+                    {"role": "system", "content": system},
                     {"role": "user", "content": redacted_prompt},
                 ],
+                **({"max_completion_tokens": max_completion_tokens}
+                   if max_completion_tokens is not None else {}),
             },
         )
         if resp.status != 200:
             raise InputError(f"OpenAI API returned HTTP {resp.status}")
-        data = json.loads(resp.body)
-        text = data["choices"][0]["message"]["content"]
-        return json.loads(text)
-
-
-def configured_model_adapter(transport: ModelTransport | None = None) -> Callable[[str], dict[str, Any]]:
-    provider = os.environ.get("TRACEROOT_MODEL_PROVIDER", "").lower()
-    api_key = os.environ.get("TRACEROOT_MODEL_API_KEY", "")
-    model_name = os.environ.get("TRACEROOT_MODEL_NAME", "")
-    if provider == "gemini":
-        return GeminiModelAdapter(api_key, model=model_name or "gemini-2.5-flash", transport=transport)
-    if provider == "openai":
-        return OpenAIModelAdapter(api_key, model=model_name or "gpt-4o-mini", transport=transport)
-    raise InputError("Unsupported or unconfigured TRACEROOT_MODEL_PROVIDER")
-
-
-ALLOWED_MODEL_TOOLS = frozenset({"get_redacted_observation", "get_baseline_summary", "get_cited_lines"})
+        return json.loads(resp.body)
 
 
 def create_issue(db_path: str | Path, repository_id: int, title: str,
@@ -164,52 +128,3 @@ def review_issue_mapping(db_path: str | Path, mapping_id: str, review_state: str
         record_audit_event(conn, row["repository_id"], "ISSUE_MAPPING_REVIEWED",
                            str(reviewer_user_id), mapping_id, {"review_state": review_state})
         return {"mapping_id": mapping_id, "review_state": review_state}
-
-
-def invoke_bounded_model(db_path: str | Path, repository_id: int, prompt_context: str,
-                         model_fn: Callable[[str], dict[str, Any]], *,
-                         diagnosis_id: str | None = None,
-                         requested_tools: list[str] | None = None) -> dict[str, Any]:
-    """Invoke a read-only hypothesis model only when tenant opt-in and budget permit."""
-    if requested_tools:
-        disallowed = set(requested_tools) - ALLOWED_MODEL_TOOLS
-        if disallowed:
-            raise InputError(f"Disallowed model tools: {sorted(disallowed)}")
-    redacted_prompt = redact(prompt_context)
-    prompt_hash = _digest(redacted_prompt)
-    now = int(time.time())
-    inv_id = str(uuid.uuid4())
-
-    with closing(_connect(db_path)) as conn, conn:
-        repo = conn.execute("SELECT model_opt_in, installation_status FROM repository WHERE github_repo_id=?",
-                            (repository_id,)).fetchone()
-        if repo is None or not repo["model_opt_in"]:
-            raise InputError("Model processing is disabled by tenant policy")
-        if repo["installation_status"] != "ACTIVE":
-            raise ConflictError("Installation is not active")
-        conn.execute("INSERT OR IGNORE INTO model_budget (repository_id) VALUES (?)", (repository_id,))
-        budget = conn.execute("SELECT max_calls, used_calls, reserved_calls FROM model_budget WHERE repository_id=?",
-                              (repository_id,)).fetchone()
-        if budget["used_calls"] + budget["reserved_calls"] >= budget["max_calls"]:
-            raise ConflictError("Model budget exhausted")
-        conn.execute("UPDATE model_budget SET reserved_calls=reserved_calls+1 WHERE repository_id=?",
-                     (repository_id,))
-        conn.execute("""INSERT INTO model_invocation (id, repository_id, diagnosis_id, status, prompt_hash, created_at)
-            VALUES (?,?,?,'RESERVED',?,?)""", (inv_id, repository_id, diagnosis_id, prompt_hash, now))
-
-    try:
-        raw_response = model_fn(redacted_prompt)
-        sanitized = json.loads(redact(json.dumps(raw_response, sort_keys=True)))
-    except Exception:
-        with closing(_connect(db_path)) as conn, conn:
-            conn.execute("UPDATE model_budget SET reserved_calls=MAX(0, reserved_calls-1), used_calls=used_calls+1 WHERE repository_id=?",
-                         (repository_id,))
-            conn.execute("UPDATE model_invocation SET status='OUTCOME_UNKNOWN' WHERE id=?", (inv_id,))
-        return {"invocation_id": inv_id, "status": "OUTCOME_UNKNOWN", "hypotheses": []}
-
-    with closing(_connect(db_path)) as conn, conn:
-        conn.execute("UPDATE model_budget SET reserved_calls=MAX(0, reserved_calls-1), used_calls=used_calls+1 WHERE repository_id=?",
-                     (repository_id,))
-        conn.execute("UPDATE model_invocation SET status='COMPLETED', response_json=? WHERE id=?",
-                     (json.dumps(sanitized, sort_keys=True), inv_id))
-    return {"invocation_id": inv_id, "status": "COMPLETED", "hypotheses": sanitized}

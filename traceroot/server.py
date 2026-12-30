@@ -8,6 +8,7 @@ import hmac
 import json
 import os
 import re
+import sqlite3
 import time
 import urllib.parse
 import uuid
@@ -35,11 +36,31 @@ def _decode_cursor(cursor: str) -> tuple[int, str]:
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
         data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
-        if not isinstance(data, dict) or not isinstance(data.get("t"), int) or not isinstance(data.get("i"), str):
+        if not isinstance(data, dict) or not isinstance(data.get("t"), int) or not isinstance(data.get("i"), str)\
+                or not 0 <= data["t"] < 2**63:
             raise ValueError("Invalid cursor")
         return data["t"], data["i"]
     except (ValueError, UnicodeError, json.JSONDecodeError) as exc:
         raise InputError("Invalid or expired cursor") from exc
+
+
+def _page_limit(query: dict[str, list[str]]) -> int:
+    raw = query.get("limit", ["50"])[0]
+    return max(1, min(int(raw), 100)) if re.fullmatch(r"\d{1,18}", raw) else 50
+
+
+def vacuum_database(db_path: str | Path) -> bool:
+    """Rewrite the SQLite file so deleted evidence text does not survive in free pages.
+
+    Returns False when another connection holds a lock; the deletion itself is
+    already committed and the next successful vacuum completes the purge.
+    """
+    try:
+        with closing(sqlite3.connect(str(db_path), timeout=10)) as conn:
+            conn.execute("VACUUM")
+        return True
+    except sqlite3.OperationalError:
+        return False
 
 
 def create_user_token(db_path: str | Path, github_user_id: int, raw_token: str,
@@ -122,11 +143,11 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
                 return
 
             # Legacy single-operator pilot report endpoint
-            legacy = re.fullmatch(r"/api/v1/repositories/(\d+)/runs/(\d+)/attempts/(\d+)/report", path)
+            legacy = re.fullmatch(r"/api/v1/repositories/(\d{1,18})/runs/(\d{1,18})/attempts/(\d{1,18})/report", path)
             if legacy:
                 repository_id, run_id, attempt = (int(legacy.group(i)) for i in (1, 2, 3))
                 supplied = self.headers.get("Authorization", "")
-                if not operator_token or not hmac.compare_digest(supplied, "Bearer " + operator_token):
+                if not operator_token or not hmac.compare_digest(supplied.encode(), ("Bearer " + operator_token).encode()):
                     self._error(401, "UNAUTHENTICATED", "Authentication required")
                     return
                 if repository_id not in allowed_repository_ids:
@@ -158,7 +179,7 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
 
             # GET /api/v1/repositories
             if path == "/api/v1/repositories":
-                limit = min(int(query.get("limit", ["50"])[0]), 100) if query.get("limit", ["50"])[0].isdecimal() else 50
+                limit = _page_limit(query)
                 cursor = query.get("cursor", [None])[0]
                 try:
                     c_time, c_id = _decode_cursor(cursor) if cursor else (0, "")
@@ -184,6 +205,12 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
             m = re.fullmatch(r"/api/v1/repositories/([A-Za-z0-9-]+)/runs", path)
             if m:
                 repo_uuid = m.group(1)
+                try:
+                    after = _decode_cursor(query["cursor"][0]) if "cursor" in query else None
+                    after_attempt = int(after[1]) if after else 0
+                except ValueError:
+                    self._error(400, "INVALID_CURSOR", "Invalid or expired cursor")
+                    return
                 with closing(_connect(db_path)) as conn:
                     repo = conn.execute("""SELECT r.github_repo_id FROM repository r
                         JOIN user_role u ON u.repository_id=r.id
@@ -198,18 +225,23 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
                     if "conclusion" in query:
                         sql += " AND conclusion=?"
                         params.append(query["conclusion"][0])
-                    if "workflow_id" in query and query["workflow_id"][0].isdecimal():
+                    if "workflow_id" in query and re.fullmatch(r"\d{1,18}", query["workflow_id"][0]):
                         sql += " AND workflow_id=?"
                         params.append(int(query["workflow_id"][0]))
+                    if after:
+                        sql += " AND (github_run_id < ? OR (github_run_id = ? AND attempt_number < ?))"
+                        params += [after[0], after[0], after_attempt]
                     sql += " ORDER BY github_run_id DESC, attempt_number DESC LIMIT ?"
-                    limit = min(int(query.get("limit", ["50"])[0]), 100) if query.get("limit", ["50"])[0].isdecimal() else 50
-                    params.append(limit)
+                    limit = _page_limit(query)
+                    params.append(limit + 1)
                     runs = [dict(r) for r in conn.execute(sql, params).fetchall()]
-                self._respond(200, {"items": runs, "next_cursor": None})
+                last = runs[limit - 1] if len(runs) > limit else None
+                self._respond(200, {"items": runs[:limit], "next_cursor": _encode_cursor(
+                    last["github_run_id"], str(last["attempt_number"])) if last else None})
                 return
 
             # GET /api/v1/runs/{run_id}/attempts
-            m = re.fullmatch(r"/api/v1/runs/(\d+)/attempts", path)
+            m = re.fullmatch(r"/api/v1/runs/(\d{1,18})/attempts", path)
             if m:
                 run_id = int(m.group(1))
                 with closing(_connect(db_path)) as conn:
@@ -463,7 +495,10 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
                     self._error(400, "INVALID_INPUT", str(exc))
                     return
                 fb_type = body.get("feedback_type")
-                if fb_type not in {"CORRECT", "INCORRECT", "PARTIAL"}:
+                if not isinstance(body.get("claim_id"), (str, type(None))):
+                    self._error(400, "INVALID_INPUT", "claim_id must be a string")
+                    return
+                if not isinstance(fb_type, str) or fb_type not in {"CORRECT", "INCORRECT", "PARTIAL"}:
                     self._error(400, "INVALID_INPUT", "Invalid feedback_type")
                     return
                 comment = redact(str(body.get("comment", "")))[:1000]
@@ -516,7 +551,8 @@ def create_webhook_server(db_path: str | Path, secret: str, host: str = "127.0.0
                 except InputError as exc:
                     self._error(400, "INVALID_INPUT", str(exc))
                     return
-                self._respond(200, {"evidence_id": ev_id, "affected_snapshots": affected})
+                self._respond(200, {"evidence_id": ev_id, "affected_snapshots": affected,
+                                    "vacuumed": vacuum_database(db_path)})
                 return
 
             self._error(404, "RESOURCE_NOT_FOUND", "Endpoint not found")
@@ -554,7 +590,8 @@ def serve_webhooks(db_path: str | Path, secret: str, host: str = "127.0.0.1",
     except ValueError as exc:
         raise InputError("Invalid TRACEROOT_ALLOWED_REPOSITORY_IDS") from exc
     server = create_webhook_server(db_path, secret, host, port,
-                                   os.environ.get("TRACEROOT_OPERATOR_TOKEN", ""), allowed)
+                                   os.environ.get("TRACEROOT_OPERATOR_TOKEN", ""), allowed,
+                                   oidc_audience=os.environ.get("TRACEROOT_OIDC_AUDIENCE") or "traceroot")
     try:
         server.serve_forever()
     finally:

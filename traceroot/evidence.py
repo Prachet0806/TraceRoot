@@ -5,20 +5,19 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-import io
+import http.client
 import json
 import re
-import stat
+import sqlite3
 import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
-import zipfile
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable
 
 from .core import (ConflictError, InputError, QuarantineError, REDACTION_VERSION,
                    _connect, _digest, record_audit_event, redact)
@@ -26,87 +25,31 @@ from .core import (ConflictError, InputError, QuarantineError, REDACTION_VERSION
 
 MAX_JUNIT_BYTES = 1_000_000
 MAX_TESTCASES = 5_000
-MAX_ZIP_BYTES = 2_000_000
-MAX_ZIP_UNCOMPRESSED_BYTES = 10_000_000
-MAX_ZIP_ENTRIES = 100
 MAX_JWKS_BYTES = 262_144
+JWKS_MIN_REFRESH_SECONDS = 60
 GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 GITHUB_OIDC_JWKS_URL = "https://token.actions.githubusercontent.com/.well-known/jwks"
-JUNIT_PARSER_VERSION = "junit-xml-1"
+JUNIT_PARSER_VERSION = "junit-xml-2"
 _FORBIDDEN_XML = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
 
-class EvidenceStore(Protocol):
-    def put(self, key: str, content: str) -> str: ...
-    def get(self, key: str) -> str: ...
-    def delete(self, key: str) -> None: ...
+def _names_secret(name: str) -> bool:
+    return redact(f"{name}=x") != f"{name}=x"
 
 
-class LocalEvidenceStore:
-    """Content-addressed local directory store for canonical redacted evidence."""
-
-    def __init__(self, root: str | Path) -> None:
-        self.root = Path(root)
-        self.root.mkdir(parents=True, exist_ok=True)
-
-    def _safe_path(self, key: str) -> Path:
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", key):
-            raise InputError("Invalid evidence storage key")
-        target = (self.root / key).resolve()
-        if target.parent != self.root.resolve():
-            raise InputError("Path traversal rejected")
-        return target
-
-    def put(self, key: str, content: str) -> str:
-        path = self._safe_path(key)
-        path.write_text(content, encoding="utf-8")
-        return key
-
-    def get(self, key: str) -> str:
-        path = self._safe_path(key)
-        if not path.exists():
-            raise InputError("Evidence object unavailable")
-        return path.read_text(encoding="utf-8")
-
-    def delete(self, key: str) -> None:
-        path = self._safe_path(key)
-        if path.exists():
-            path.unlink()
-
-
-def extract_bounded_zip(raw_bytes: bytes, *, max_compressed: int = MAX_ZIP_BYTES,
-                        max_uncompressed: int = MAX_ZIP_UNCOMPRESSED_BYTES,
-                        max_entries: int = MAX_ZIP_ENTRIES) -> dict[str, bytes]:
-    """Decompress a ZIP archive in memory with strict traversal, symlink, and zip-bomb limits."""
-    if not isinstance(raw_bytes, bytes) or not raw_bytes or len(raw_bytes) > max_compressed:
-        raise QuarantineError("Archive empty or exceeds compressed size limit")
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
-    except zipfile.BadZipFile as exc:
-        raise QuarantineError("Invalid ZIP archive") from exc
-    with zf:
-        infos = zf.infolist()
-        if len(infos) > max_entries:
-            raise QuarantineError("Archive exceeds entry count limit")
-        total_out = 0
-        files: dict[str, bytes] = {}
-        for info in infos:
-            name = info.filename
-            if name.startswith("/") or name.startswith("\\") or ".." in Path(name).parts or ":" in name:
-                raise QuarantineError("Archive path traversal rejected")
-            mode = (info.external_attr >> 16) & 0o170000
-            if mode == stat.S_IFLNK:
-                raise QuarantineError("Archive symlink entry rejected")
-            if info.is_dir():
-                continue
-            if info.file_size > max_uncompressed or total_out + info.file_size > max_uncompressed:
-                raise QuarantineError("Archive exceeds uncompressed size limit")
-            data = zf.read(info.filename)
-            if len(data) > max_uncompressed or total_out + len(data) > max_uncompressed:
-                raise QuarantineError("Archive decompressed size mismatch or limit exceeded")
-            total_out += len(data)
-            files[name] = data
-        return files
+def _redact_xml(root: ET.Element) -> str:
+    """Redact each value of a parsed document; redacting raw XML can swallow closing tags."""
+    for element in root.iter():
+        secret_property = element.tag == "property" and _names_secret(element.get("name", ""))
+        for key, value in element.attrib.items():
+            hidden = _names_secret(key) or (secret_property and key == "value")
+            element.set(key, "[REDACTED]" if hidden else redact(value))
+        if element.text:
+            hidden = element.text.strip() and (secret_property or _names_secret(element.tag))
+            element.text = "[REDACTED]" if hidden else redact(element.text)
+        if element.tail:
+            element.tail = redact(element.tail)
+    return ET.tostring(root, encoding="unicode")
 
 
 def parse_junit_xml(raw_bytes: bytes, *, max_bytes: int = MAX_JUNIT_BYTES,
@@ -120,10 +63,10 @@ def parse_junit_xml(raw_bytes: bytes, *, max_bytes: int = MAX_JUNIT_BYTES,
         text = raw_bytes.decode("utf-8")
     except UnicodeError as exc:
         raise QuarantineError("JUnit XML must be UTF-8") from exc
-    redacted_xml = redact(text)
     try:
-        root = ET.fromstring(redacted_xml)
-    except ET.ParseError as exc:
+        root = ET.fromstring(text)
+        redacted_xml = _redact_xml(root)
+    except (ET.ParseError, RecursionError) as exc:
         raise QuarantineError("Malformed JUnit XML") from exc
     if root.tag not in {"testsuite", "testsuites"}:
         raise QuarantineError("Unexpected JUnit root element")
@@ -253,6 +196,7 @@ class GitHubOIDCJWKSResolver:
         self.ttl_seconds = ttl_seconds
         self._keys: dict[str, Any] = {}
         self._fetched_at = 0.0
+        self._attempted_at = 0.0
         self._lock = threading.Lock()
 
     def _refresh(self) -> None:
@@ -265,7 +209,7 @@ class GitHubOIDCJWKSResolver:
                 if len(raw) > MAX_JWKS_BYTES:
                     raise InputError("OIDC JWKS response exceeds limit")
                 payload = json.loads(raw)
-        except (urllib.error.URLError, ValueError, json.JSONDecodeError) as exc:
+        except (OSError, http.client.HTTPException, ValueError) as exc:
             raise InputError("OIDC JWKS retrieval failed") from exc
         keys = payload.get("keys") if isinstance(payload, dict) else None
         if not isinstance(keys, list):
@@ -290,9 +234,12 @@ class GitHubOIDCJWKSResolver:
     def __call__(self, kid: str) -> Any:
         with self._lock:
             now = time.time()
-            if kid not in self._keys or now - self._fetched_at >= self.ttl_seconds:
+            # Key IDs come from unverified tokens, so they must not control how often GitHub is called.
+            if ((kid not in self._keys or now - self._fetched_at >= self.ttl_seconds)
+                    and now - self._attempted_at >= JWKS_MIN_REFRESH_SECONDS):
+                self._attempted_at = now
                 self._refresh()
-            if kid not in self._keys:
+            if kid not in self._keys or now - self._fetched_at >= self.ttl_seconds:
                 raise InputError("Unknown OIDC signing key ID")
             return self._keys[kid]
 
@@ -349,9 +296,12 @@ def submit_job_evidence(db_path: str | Path, bearer_token: str, payload_kind: st
                         raw_body: bytes, *, expected_audience: str = "traceroot",
                         allowed_branches: frozenset[str] | None = None,
                         key_resolver: Callable[[str], Any] | None = None,
-                        job_lookup: Callable[[int, int, int, int], dict[str, Any] | None] | None = None,
                         now: int | None = None) -> dict[str, Any]:
-    """Accept job-authenticated JUNIT or CHECKOUT_ATTESTATION bound to OIDC claims."""
+    """Accept job-authenticated JUNIT or CHECKOUT_ATTESTATION bound to OIDC claims.
+
+    A job submits while it runs, before its attempt is collected. The redacted payload then
+    waits in ``pending_job_evidence`` until ingestion calls ``attach_pending_evidence``.
+    """
     if payload_kind not in {"JUNIT", "CHECKOUT_ATTESTATION"}:
         raise InputError("Unsupported payload_kind")
     claims = verify_oidc_jwt(bearer_token, expected_audience=expected_audience,
@@ -389,86 +339,94 @@ def submit_job_evidence(db_path: str | Path, bearer_token: str, payload_kind: st
             return {"submission_id": prior["id"], "attribution": prior["attribution"],
                     "evidence_id": prior["evidence_id"], "duplicate": True}
 
-        # Match check_run_id to job_execution in DB or via optional GitHub lookup
-        job_row = conn.execute("""SELECT id, github_job_id FROM job_execution
-            WHERE repository_id=? AND github_run_id=? AND attempt_number=? AND check_run_id=?""",
-            (repo_id, run_id, attempt, check_run_id)).fetchone()
-        if job_row is None and job_lookup is not None:
-            looked_up = job_lookup(repo_id, run_id, attempt, check_run_id)
-            if looked_up and looked_up.get("check_run_id") == check_run_id:
-                job_row = conn.execute("""SELECT id, github_job_id FROM job_execution
-                    WHERE repository_id=? AND github_run_id=? AND attempt_number=? AND github_job_id=?""",
-                    (repo_id, run_id, attempt, looked_up["github_job_id"])).fetchone()
+        sub_id = str(uuid.uuid4())
 
-        if job_row is None:
-            sub_id = str(uuid.uuid4())
+        def record(attribution: str, evidence_id: str | None = None) -> None:
             conn.execute("""INSERT INTO job_submission VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                          (sub_id, idem_key, token_hash, repo_id, run_id, attempt, check_run_id,
-                          payload_kind, payload_digest, "UNATTRIBUTED", None, ts))
-            return {"submission_id": sub_id, "attribution": "UNATTRIBUTED", "evidence_id": None}
+                          payload_kind, payload_digest, attribution, evidence_id, ts))
 
-        job_id = job_row["id"]
-        if payload_kind == "CHECKOUT_ATTESTATION":
-            try:
-                att = json.loads(raw_body)
-            except (UnicodeError, json.JSONDecodeError) as exc:
-                raise InputError("Invalid checkout attestation JSON") from exc
-            pre_sha = att.get("pre_test_sha")
-            post_sha = att.get("post_test_sha")
-            workflow_sha = att.get("workflow_sha")
-            if (isinstance(pre_sha, str) and isinstance(post_sha, str) and pre_sha == post_sha
-                    and len(pre_sha) >= 7 and isinstance(workflow_sha, str) and workflow_sha):
-                checkout_status = "INSTRUMENTED_CHECKOUT"
-                checked_out_sha = redact(pre_sha)[:64]
-            elif isinstance(pre_sha, str) and pre_sha:
-                checkout_status = "JOB_REPORTED"
-                checked_out_sha = redact(pre_sha)[:64]
-            else:
-                checkout_status = "UNKNOWN"
-                checked_out_sha = None
-            conn.execute("UPDATE job_execution SET checked_out_sha=?, checkout_status=? WHERE id=?",
-                         (checked_out_sha, checkout_status, job_id))
-            sub_id = str(uuid.uuid4())
-            conn.execute("""INSERT INTO job_submission VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                         (sub_id, idem_key, token_hash, repo_id, run_id, attempt, check_run_id,
-                          payload_kind, payload_digest, "JOB_SUBMITTED", None, ts))
-            record_audit_event(conn, repo_id, "CHECKOUT_ATTESTED", "oidc_job", job_id,
-                               {"checkout_status": checkout_status, "check_run_id": check_run_id})
-            return {"submission_id": sub_id, "attribution": "JOB_SUBMITTED",
-                    "checkout_status": checkout_status}
-
-        # JUNIT submission
         try:
-            parsed = parse_junit_xml(raw_body)
+            payload = (parse_junit_xml(raw_body) if payload_kind == "JUNIT"
+                       else _parse_attestation(raw_body))
         except QuarantineError as exc:
-            sub_id = str(uuid.uuid4())
-            conn.execute("""INSERT INTO job_submission VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                         (sub_id, idem_key, token_hash, repo_id, run_id, attempt, check_run_id,
-                          payload_kind, payload_digest, "QUARANTINED", None, ts))
+            record("QUARANTINED")
             record_audit_event(conn, repo_id, "EVIDENCE_QUARANTINED", "oidc_job", sub_id,
                                {"reason": str(exc)})
             return {"submission_id": sub_id, "attribution": "QUARANTINED", "evidence_id": None}
 
-        ev_id = str(uuid.uuid4())
-        conn.execute("""INSERT INTO evidence_version
-            (id, job_id, canonical_redacted_text, content_hash, redaction_version, parser_version,
-             source_kind, availability, lineage_root, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (ev_id, job_id, parsed["canonical_redacted_text"], parsed["content_hash"],
-             REDACTION_VERSION, JUNIT_PARSER_VERSION, "JOB_SUBMITTED_JUNIT", "AVAILABLE", ev_id, ts))
-        counts = {"PASSED": 0, "FAILED": 0, "SKIPPED": 0, "UNKNOWN": 0}
-        for item in parsed["outcomes"]:
-            counts[item["observed_status"]] += 1
-            conn.execute("""INSERT INTO test_outcome VALUES (?,?,?,?,?,?,?,?,?)""",
-                         (str(uuid.uuid4()), job_id, ev_id, item["test_identity"],
-                          item["observed_status"], item["retry_index"], ts,
-                          parsed["parser_capabilities"], parsed["completeness"]))
-        conn.execute("""INSERT OR REPLACE INTO test_coverage VALUES (?,?,?,?,?,?,?,?)""",
-                     (job_id, ev_id, parsed["completeness"], len(parsed["outcomes"]),
-                      counts["PASSED"], counts["FAILED"], counts["SKIPPED"], counts["UNKNOWN"]))
-        sub_id = str(uuid.uuid4())
-        conn.execute("""INSERT INTO job_submission VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                     (sub_id, idem_key, token_hash, repo_id, run_id, attempt, check_run_id,
-                      payload_kind, payload_digest, "JOB_SUBMITTED", ev_id, ts))
-        return {"submission_id": sub_id, "attribution": "JOB_SUBMITTED",
-                "evidence_id": ev_id, "completeness": parsed["completeness"]}
+        job_row = conn.execute("""SELECT id FROM job_execution
+            WHERE repository_id=? AND github_run_id=? AND attempt_number=? AND check_run_id=?""",
+            (repo_id, run_id, attempt, check_run_id)).fetchone()
+        if job_row is None:
+            record("UNATTRIBUTED")
+            conn.execute("INSERT INTO pending_job_evidence VALUES (?,?)",
+                         (sub_id, json.dumps(payload, sort_keys=True)))
+            return {"submission_id": sub_id, "attribution": "UNATTRIBUTED", "evidence_id": None}
+
+        evidence_id = _attach(conn, repo_id, job_row["id"], check_run_id, payload_kind, payload, ts)
+        record("JOB_SUBMITTED", evidence_id)
+        result = {"submission_id": sub_id, "attribution": "JOB_SUBMITTED"}
+        if payload_kind == "CHECKOUT_ATTESTATION":
+            return {**result, "checkout_status": payload["checkout_status"]}
+        return {**result, "evidence_id": evidence_id, "completeness": payload["completeness"]}
+
+
+def _parse_attestation(raw_body: bytes) -> dict[str, Any]:
+    try:
+        att = json.loads(raw_body)
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise InputError("Invalid checkout attestation JSON") from exc
+    if not isinstance(att, dict):
+        raise InputError("Invalid checkout attestation JSON")
+    pre_sha, post_sha, workflow_sha = (att.get(k) for k in ("pre_test_sha", "post_test_sha", "workflow_sha"))
+    if not isinstance(pre_sha, str) or not pre_sha:
+        return {"checkout_status": "UNKNOWN", "checked_out_sha": None}
+    verified = (isinstance(post_sha, str) and pre_sha == post_sha and len(pre_sha) >= 7
+                and isinstance(workflow_sha, str) and workflow_sha)
+    return {"checkout_status": "INSTRUMENTED_CHECKOUT" if verified else "JOB_REPORTED",
+            "checked_out_sha": redact(pre_sha)[:64]}
+
+
+def _attach(conn: sqlite3.Connection, repo_id: int, job_id: str, check_run_id: int, payload_kind: str,
+            payload: dict[str, Any], ts: int) -> str | None:
+    """Store one parsed submission on its collected job; return the new evidence ID, if any."""
+    if payload_kind == "CHECKOUT_ATTESTATION":
+        conn.execute("UPDATE job_execution SET checked_out_sha=?, checkout_status=? WHERE id=?",
+                     (payload["checked_out_sha"], payload["checkout_status"], job_id))
+        record_audit_event(conn, repo_id, "CHECKOUT_ATTESTED", "oidc_job", job_id,
+                           {"checkout_status": payload["checkout_status"], "check_run_id": check_run_id})
+        return None
+    ev_id = str(uuid.uuid4())
+    conn.execute("""INSERT INTO evidence_version
+        (id, job_id, canonical_redacted_text, content_hash, redaction_version, parser_version,
+         source_kind, availability, lineage_root, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        (ev_id, job_id, payload["canonical_redacted_text"], payload["content_hash"],
+         REDACTION_VERSION, JUNIT_PARSER_VERSION, "JOB_SUBMITTED_JUNIT", "AVAILABLE", ev_id, ts))
+    counts = {"PASSED": 0, "FAILED": 0, "SKIPPED": 0, "UNKNOWN": 0}
+    for item in payload["outcomes"]:
+        counts[item["observed_status"]] += 1
+        conn.execute("""INSERT INTO test_outcome VALUES (?,?,?,?,?,?,?,?,?)""",
+                     (str(uuid.uuid4()), job_id, ev_id, item["test_identity"],
+                      item["observed_status"], item["retry_index"], ts,
+                      payload["parser_capabilities"], payload["completeness"]))
+    conn.execute("""INSERT OR REPLACE INTO test_coverage VALUES (?,?,?,?,?,?,?,?)""",
+                 (job_id, ev_id, payload["completeness"], len(payload["outcomes"]),
+                  counts["PASSED"], counts["FAILED"], counts["SKIPPED"], counts["UNKNOWN"]))
+    return ev_id
+
+
+def attach_pending_evidence(conn: sqlite3.Connection, repository_id: int, run_id: int, attempt: int) -> None:
+    """Attach submissions that arrived before their attempt was collected."""
+    for row in conn.execute("""SELECT s.id, s.check_run_id, s.payload_kind, s.created_at, p.payload_json,
+                j.id AS job_id
+            FROM pending_job_evidence p JOIN job_submission s ON s.id=p.submission_id
+            JOIN job_execution j USING (repository_id, github_run_id, attempt_number, check_run_id)
+            WHERE s.repository_id=? AND s.github_run_id=? AND s.attempt_number=?
+            ORDER BY s.created_at, s.id""", (repository_id, run_id, attempt)).fetchall():
+        evidence_id = _attach(conn, repository_id, row["job_id"], row["check_run_id"], row["payload_kind"],
+                              json.loads(row["payload_json"]), row["created_at"])
+        conn.execute("UPDATE job_submission SET attribution='JOB_SUBMITTED', evidence_id=? WHERE id=?",
+                     (evidence_id, row["id"]))
+        conn.execute("DELETE FROM pending_job_evidence WHERE submission_id=?", (row["id"],))
