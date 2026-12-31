@@ -6,6 +6,26 @@
 
 On the same GitHub Actions incidents, does TraceRoot improve top-1 root-cause accuracy and evidence quality over regex and an LLM given the log tail? Does eligible passing-run context add value beyond deterministic parsing, evidence selection, and claim checks? The independent unit is the incident family. Reruns, duplicate failures, multiple jobs, and repeated model trials stay within that family.
 
+## Informal checks
+
+These do not replace the labelled corpus and meet no gate below. Runs were public,
+and each set's causes were locked (SHA-256 and time) before TraceRoot ran on it. One
+labeller, the AI assistant that also wrote the rules, chose the causes and scored the
+answers without blinding. After scoring, each set was used to improve the rules, so
+only the first result on a set counts. The working files are in the git-ignored
+`eval-work/` folder.
+
+| Set (30 December 2026) | Build | Runs | Right | Partial | Wrong | No answer: missed | No answer: correct |
+|---|---|---|---|---|---|---|---|
+| `pilot30` | `e1b` | 31 | 3 | 1 | 0 | 24 | 3 |
+| `fresh30` | `e2-tool-errors` | 26 | 4 | 3 | 2 | 15 | 2 |
+| `fresh2` | `e4-more-tools` | 32 | 11 | 3 | 0 | 15 | 3 |
+
+"Correct" means the log did not show the cause. Five of the 11 right answers on
+`fresh2` are Dependabot runs, and one run repeats another's failure. The rules behind
+the two wrong answers were narrowed afterwards, but no unseen run has tested that fix.
+Redaction changed after `e4-more-tools` was scored.
+
 ## Corpus and labels
 
 Collect **150–300 real failed GitHub Actions runs** from multiple public repositories, targeting 200 initially. Preserve attempt-specific job and step IDs, checked-out SHA when qualified, redacted log snapshots, and eligible historical runs where available. Record sampling criteria and excluded cases, including expired and incomplete logs. Keep unresolved and partial cases in the benchmark wherever the inputs support replay. Store redacted or redistributable evidence and retain provenance for each label.

@@ -14,7 +14,6 @@ from .errors import (  # noqa: F401
 from .redaction import (  # noqa: F401
     MAX_LOG_BYTES,
     REDACTION_VERSION,
-    _SECRET_PATTERNS,
     _digest,
     _require_int,
     _require_text,

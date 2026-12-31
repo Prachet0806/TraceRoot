@@ -4,31 +4,67 @@ A CI failure analyzer that won't say “root cause” until the evidence support
 it: claims cite log spans, confounds are listed, and the strongest verdict
 stays disabled until a counterexample corpus clears it.
 
-From [`fixtures/failed-attempt.json`](fixtures/failed-attempt.json), rendered by
-`python -m traceroot.cli report 42 9001 1` after ingestion:
+From [`fixtures/failed-typecheck.json`](fixtures/failed-typecheck.json), rendered by
+`python -m traceroot.cli report 42 9002 1` after ingestion (evidence IDs shortened;
+they are generated on ingestion):
 
-## Example report: run 9001 attempt 1
+> **TraceRoot report: run 9002 attempt 1**
+>
+> Disposition: **SUPPORTED_WITH_LIMITATIONS**
+>
+> **Observed failures: typecheck**
+>
+> - return-value: src/api.py:12: error: Incompatible return value type (got "str", expected "int") (evidence dc75dffd, lines 5-5)
+> - name-defined: src/api.py:30: error: Name "retries" is not defined (evidence dc75dffd, lines 6-6)
+>
+> **Claims**
+>
+> - [CAUSAL / SUPPORTED_WITH_LIMITATIONS] mypy reported 2 errors, starting with src/api.py:12: error: Incompatible return value type (got "str", expected "int") (immediate failure mechanism)
+>   - Job 1002, evidence dc75dffd, lines 1-1, 5-7 and 8-8
+>
+> **Limits**
+>
+> - Fixture input is not authenticated GitHub data.
+> - Passing-run comparison and change attribution were not performed.
 
-Disposition: **INCONCLUSIVE**
+The claim says why the step failed, not which change caused it. When the log does
+not settle that, the report says `INCONCLUSIVE` and lists only what it observed;
+[`fixtures/failed-attempt.json`](fixtures/failed-attempt.json) is an example.
 
-### Jobs
+## What it can diagnose
 
-- test-python: failure (job 1001)
+TraceRoot covers common Python, TypeScript and JavaScript CI failures:
 
-### Observed failures
+| Kind | Tools and messages |
+| --- | --- |
+| Type checks | mypy, Pyright, TypeScript (`tsc`) |
+| Linters | Ruff, ESLint, oxlint, pylint, zizmor |
+| Hooks | pre-commit hooks that failed or changed files |
+| Tests | pytest, Jest, Vitest |
+| Coverage | coverage.py, pytest-cov, Jest and Vitest minimums |
+| Docs | Sphinx warnings treated as errors, linkcheck |
+| Dependencies | Dependabot updates with no installable fix, `npm audit` thresholds |
+| Builds | Python packages that fail to build, missing C headers |
+| Other | uncaught Python and JavaScript exceptions, Git, download and network errors, a check's own error message |
 
-**test-python**
+Being listed is not a promise of an answer: it stays `INCONCLUSIVE` when a log is
+ambiguous, cut off or in an unfamiliar layout.
 
-- AssertionError: expected 200, got 500 (evidence 2c3e59bb-e3e7-4e42-82dc-f0e36470ceba, lines 1-3)
-- PYTEST\_FAILURE: AssertionError (evidence 2c3e59bb-e3e7-4e42-82dc-f0e36470ceba, lines 4-4)
+Not supported: Go, Rust, GCC/Clang compile errors, and every other ecosystem.
+npm and pip install failures, such as dependency conflicts, are listed as
+observations but not diagnosed. See
+[CI log format coverage](docs/LOG_FORMAT_COVERAGE.md) for the observed formats.
 
-### Limits
+## Accuracy so far
 
-- Fixture input is not authenticated GitHub data.
-- No baseline or causal verification was performed.
+There is no release-grade accuracy result yet. The labelled set of real runs with
+independent reviewers is still pending. In the latest informal check, on 32 public
+runs the rules had not seen, 11 answers were right, 3 partly right and none wrong;
+18 runs got no answer, and 15 of those had a cause it missed. The sample is small, and
+the AI assistant that wrote the rules also labelled and scored it, unblinded. See
+[Evaluation](docs/07-evaluation.md#informal-checks).
 
-Evidence IDs are generated on ingestion; the citations above are from one
-rendered run.
+## Status
 
 TraceRoot produces evidence-linked reports for failed GitHub Actions attempts. The
 current target is a **locally runnable v1.2 pilot**. Start with the

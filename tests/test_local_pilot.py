@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from traceroot.cli import main
-from traceroot.core import InputError, _connect
+from traceroot.core import InputError, _connect, ingest_fixture
 from traceroot.server import create_webhook_server
 
 
@@ -31,6 +31,15 @@ class LocalPilotTests(unittest.TestCase):
             self.assertEqual(report["repository_id"], 42)
             self.assertTrue(report["groups"])
             self.assertIn("citation", report["groups"][0]["observations"][0])
+
+    def test_readme_example_is_still_diagnosed(self) -> None:
+        root = Path(__file__).parent.parent
+        fixture = json.loads((root / "fixtures" / "failed-typecheck.json").read_text(encoding="utf-8"))
+        with TemporaryDirectory() as tmp:
+            report = ingest_fixture(Path(tmp) / "pilot.sqlite3", fixture)
+        self.assertEqual(report["disposition"], "SUPPORTED_WITH_LIMITATIONS")
+        claim = report["claims"][0]["text"].split("  [")[0]
+        self.assertIn(claim, (root / "README.md").read_text(encoding="utf-8"))
 
     def test_container_bind_uses_configured_database(self) -> None:
         with patch.dict(os.environ, {

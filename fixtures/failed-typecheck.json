@@ -1,0 +1,14 @@
+{
+  "repository_id": 42,
+  "github_run_id": 9002,
+  "attempt_number": 1,
+  "conclusion": "failure",
+  "jobs": [
+    {
+      "github_job_id": 1002,
+      "name": "typecheck",
+      "conclusion": "failure",
+      "log": "##[group]Run mypy src\nmypy src\nshell: /usr/bin/bash -e {0}\n##[endgroup]\nsrc/api.py:12: error: Incompatible return value type (got \"str\", expected \"int\")  [return-value]\nsrc/api.py:30: error: Name \"retries\" is not defined  [name-defined]\nFound 2 errors in 1 file (checked 8 source files)\n##[error]Process completed with exit code 1.\n"
+    }
+  ]
+}

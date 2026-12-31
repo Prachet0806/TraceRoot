@@ -2,9 +2,9 @@
 
 TraceRoot parses redacted GitHub Actions job logs into factual observations with
 one-based line citations. The parser does not infer a root cause from a matching
-error string. Extraction runs only on jobs with a `failure` conclusion. Every
-report remains `INCONCLUSIVE` until separate comparison and
-claim verification establish more. Input logs are limited to 2 MB per job.
+error string. Extraction runs only on jobs with a `failure` conclusion. An
+observation alone leaves the report `INCONCLUSIVE`; separate mechanism rules can
+add a claim (see [what it can diagnose](../README.md#what-it-can-diagnose)). Input logs are limited to 2 MB per job.
 
 | Ecosystem | Recognized output |
 | --- | --- |
